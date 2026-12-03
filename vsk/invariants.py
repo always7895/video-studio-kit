@@ -180,10 +180,10 @@ def check_pack_sharpness_ratio(
     else:
         var_pk = float(pk_lap.var())
     pad = max(32, min(w, h) // 4)
-    sy0, sy1 = max(0, y0 - pad), min(fh, y1 + pad)
+    sy0, sy1 = min(fh - 1, y0 + max(0, (y1 - y0) // 2)), min(fh, y1 + pad)
     sx0, sx1 = max(0, x0 - pad), min(fw, x1 + pad)
     mask = np.ones((sy1 - sy0, sx1 - sx0), dtype=bool)
-    mask[y0 - sy0 : y1 - sy0, x0 - sx0 : x1 - sx0] = False
+    mask[0 : max(0, y1 - sy0), x0 - sx0 : x1 - sx0] = False
     sur_lap = lap[sy0:sy1, sx0:sx1][mask]
     var_bg = float(sur_lap.var()) if sur_lap.size else 1.0
     ratio = var_pk / max(var_bg, 1.0)

@@ -823,13 +823,13 @@ def relight_pack_3d(
         lx = float(np.clip((float(roi_bg[:, roi_bg.shape[1] // 2 :].mean()) - float(roi_bg[:, : roi_bg.shape[1] // 2].mean())) / 80.0, -0.35, 0.35))
         prgb = prgb * (gain + 0.06 * nm[..., 0:1] * lx + 0.04 * nm[..., 2:3] * (gain - 1.0))
 
-    # Measure surrounding non-pack tabletop variance using check_pack_sharpness_ratio geometry
+    # Measure lower-half sides + below tabletop contact zone matching check_pack_sharpness_ratio
     pad_s = max(32, min(w, h) // 4)
-    bs0, bs1 = max(0, y0 - pad_s), min(fh, y1 + pad_s)
+    bs0, bs1 = min(fh - 1, y0 + max(0, (y1 - y0) // 2)), min(fh, y1 + pad_s)
     bx0, bx1 = max(0, x0 - pad_s), min(fw, x1 + pad_s)
     g_bg_box = cv2.cvtColor(frame_bgr[bs0:bs1, bx0:bx1], cv2.COLOR_BGR2GRAY)
     sur_mask = np.ones(g_bg_box.shape, dtype=bool)
-    sur_mask[y0 - bs0 : y1 - bs0, x0 - bx0 : x1 - bx0] = False
+    sur_mask[0 : max(0, y1 - bs0), x0 - bx0 : x1 - bx0] = False
     sur_lap = cv2.Laplacian(g_bg_box, cv2.CV_64F)[sur_mask]
     var_bg = float(sur_lap.var()) if sur_lap.size else 12.0
 

@@ -173,6 +173,10 @@ class InvariantPropertyProofTests(unittest.TestCase):
         flat_sp = spot_bg.copy()
         flat_sp[130:254, 72:160] = cv2.resize(pk_hi[..., :3], (88, 124))
         self.assertFalse(check_pack_3d_grounding(flat_sp, (72, 130, 88, 124), pack_meta={"mode": "2d_sticker"}, bg_ref_bgr=spot_bg)["ok"])
+        # Overhead caption stripe above pack top must not distort INV-04 tabletop ratio
+        top_txt_comp = comp_dof.copy()
+        top_txt_comp[102:122:2, 72:160] = (250, 250, 250)
+        self.assertTrue(check_pack_sharpness_ratio(top_txt_comp, (72, 130, 88, 124), p_dof["pack_rgba"][130:254, 72:160, 3], max_ratio=3.0)["ok"])
 
     def test_inv06_o1_bgm_continuity_rejects_dropouts(self):
         exe = shutil.which("ffmpeg")
