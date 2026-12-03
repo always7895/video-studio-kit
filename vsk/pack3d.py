@@ -31,6 +31,15 @@ sc.render.engine = "CYCLES"
 sc.cycles.device = "CPU"
 sc.cycles.use_denoising = True
 sc.cycles.denoiser = "OPENIMAGEDENOISE"
+sc.cycles.max_bounces = 3
+sc.cycles.diffuse_bounces = 2
+sc.cycles.glossy_bounces = 2
+sc.cycles.transmission_bounces = 2
+sc.cycles.caustics_reflective = False
+sc.cycles.caustics_refractive = False
+sc.cycles.use_adaptive_sampling = True
+sc.cycles.adaptive_threshold = 0.04
+sc.render.use_persistent_data = True
 sc.render.resolution_x, sc.render.resolution_y, sc.render.resolution_percentage = fw, fh, 100
 sc.render.image_settings.file_format = "PNG"
 sc.render.image_settings.color_mode = "RGBA"
@@ -307,19 +316,32 @@ if mode == "hero_orbit":
     shadow_mat.node_tree.links.new(bump.outputs["Normal"], bs.inputs["Normal"])
     cam_data.dof.use_dof = True
     cam_data.dof.focus_distance = (target - cam.location).length
-    cam_data.dof.aperture_fstop = 4.5
-    n_fr = int(cfg.get("n_frames", 58))
+    cam_data.dof.aperture_fstop = 4.2
+    # Add moody studio backdrop wall behind table for rich cinematic gradient & bokeh depth
+    bpy.ops.mesh.primitive_plane_add(size=18.0, location=(0.0, 5.5, 4.0))
+    wall = bpy.context.active_object
+    wall.rotation_euler = (math.radians(90.0), 0.0, 0.0)
+    wmat = bpy.data.materials.new("StudioWall"); wmat.use_nodes = True
+    wbs = wmat.node_tree.nodes.get("Principled BSDF")
+    wbs.inputs["Base Color"].default_value = (tbl_col[0] * 0.65, tbl_col[1] * 0.65, tbl_col[2] * 0.72, 1.0)
+    wbs.inputs["Roughness"].default_value = 0.85
+    wall.data.materials.append(wmat)
+    sc.cycles.use_denoising = True
+    sc.cycles.denoiser = "OPENIMAGEDENOISE"
+    n_fr = int(cfg.get("n_frames", 54))
+    az0, az1 = [float(v) for v in cfg.get("azimuth_range", (-14.0, 6.0))]
+    el0, el1 = [float(v) for v in cfg.get("elev_range", (elev_deg, elev_deg + 3.0))]
     fr_dir = out_dir / "frames"; fr_dir.mkdir(parents=True, exist_ok=True)
     for fi in range(n_fr):
         u = fi / max(1, n_fr - 1)
         ease = u * u * (3.0 - 2.0 * u)
-        d_cur = cam_dist * (1.06 - 0.06 * ease)
-        az = math.radians(-8.0 + 16.0 * ease)
-        el = math.radians(max(4.0, elev_deg - 2.0 * math.sin(math.pi * u)))
+        d_cur = cam_dist * (1.12 - 0.12 * ease)
+        az = math.radians(az0 + (az1 - az0) * ease)
+        el = math.radians(el0 + (el1 - el0) * math.sin(math.pi * 0.5 * u))
         vdir = mathutils.Vector((math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)))
         cam.location = target + vdir * d_cur
         cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
-        cam.data.shift_x, cam.data.shift_y = 0.0, -0.04
+        cam.data.shift_x, cam.data.shift_y = 0.0, -0.02
         cam_data.dof.focus_distance = (target - cam.location).length
         bpy.context.view_layer.update()
         # Prove scale <= 1.0 at frame 0 & final frame!
@@ -515,14 +537,17 @@ def render_3d_hero_clip(
     box: Sequence[int],
     out_mp4: str | Path,
     *,
-    n_frames: int = 58,
+    n_frames: int = 54,
     form_factor: str = "box",
     front_split_u: float = 0.85,
     dual_split_x: float = 0.505,
     key_dir: tuple[float, float] = (0.45, -0.55),
     table_color: tuple[float, float, float] = (0.06, 0.06, 0.07),
     table_roughness: float = 0.24,
-    samples: int = 16,
+    elevation_deg: float = 9.0,
+    azimuth_range: tuple[float, float] = (-14.0, 6.0),
+    elev_range: tuple[float, float] = (8.0, 12.0),
+    samples: int = 10,
     blender: str | Path | None = None,
     ffmpeg: str = "ffmpeg",
 ) -> dict[str, Any]:
@@ -536,7 +561,8 @@ def render_3d_hero_clip(
             "out_dir": str(od), "pack_path": str(pp), "env_path": str(env_p),
             "width": W, "height": H, "box": [int(round(v)) for v in box],
             "form_factor": form_factor, "front_split_u": float(front_split_u), "dual_split_x": float(dual_split_x),
-            "yaw_deg": -10.0 if "box" in form_factor else -4.0, "elevation_deg": 9.0, "lens_mm": 50.0,
+            "yaw_deg": -10.0 if "box" in form_factor else -4.0, "elevation_deg": float(elevation_deg), "lens_mm": 50.0,
+            "azimuth_range": list(azimuth_range), "elev_range": list(elev_range),
             "key_dir": [float(key_dir[0]), float(key_dir[1])],
             "table_color": list(table_color), "table_roughness": float(table_roughness),
             "samples": int(samples), "n_frames": int(n_frames), "render_mode": "hero_orbit",
