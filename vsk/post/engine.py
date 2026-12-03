@@ -26,20 +26,20 @@ def pack_layers(shape, pack_bgra, box, shadow_alpha: float = 0.45, key_dir=(0.4,
     rim = cv2.GaussianBlur(np.clip(-(cv2.Sobel(a, cv2.CV_32F, 1, 0, ksize=3)*kx + cv2.Sobel(a, cv2.CV_32F, 0, 1, ksize=3)*ky), -1, 1), (0, 0), 1.5) * a
     rgb = np.clip(pack_bgra[..., :3].astype(np.float32) * (1 + 0.22 * rim[..., None]), 0, 255)
     ao, ground = np.zeros((fh, fw), np.float32), min(y + ph, fh - 1)
-    cv2.ellipse(ao, (x + pw // 2, ground), (max(1, int(pw * 0.46)), max(1, int(ph * 0.025))), 0, 0, 360, 1.0, -1)
-    ao = cv2.GaussianBlur(ao, (0, 0), max(1.0, ph * 0.012))
+    cv2.ellipse(ao, (x + pw // 2, ground), (max(1, int(pw * 0.50)), max(2, int(ph * 0.045))), 0, 0, 360, 1.0, -1)
+    ao = cv2.GaussianBlur(ao, (0, 0), max(2.0, ph * 0.022))
     flat = np.ascontiguousarray(cv2.resize(a, (pw, max(1, int(ph * 0.28))), interpolation=cv2.INTER_AREA)[::-1])
-    cast = cv2.GaussianBlur(cv2.warpAffine(flat, np.float32([[1, float(-kx / max(abs(ky), 0.2)), x], [0, 1, ground]]), (fw, fh)), (0, 0), max(1.5, ph * 0.035)) * 0.65
+    cast = cv2.GaussianBlur(cv2.warpAffine(flat, np.float32([[1, float(-kx / max(abs(ky), 0.2)), x], [0, 1, ground]]), (fw, fh)), (0, 0), max(2.0, ph * 0.035)) * 0.85
     darken = 1.0 - shadow_alpha * np.clip(np.maximum(ao, cast), 0.0, 1.0)
     ys, xs = np.nonzero(darken < 0.999)
     region = (int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1) if ys.size else (0, 0, 0, 0)
     return {"darken": darken, "region": region, "rgb": rgb, "alpha": a[..., None], "x": x, "y": y, "box": [x, y, pw, ph], "scale": round(scale, 6), "jitter_px": 0.0}
 
-def apply_layers(frame_bgr, layers: dict):
+def apply_layers(frame_bgr, layers: dict, opacity: float = 1.0):
     import numpy as np
-    out, (y0, y1, x0, x1) = frame_bgr.copy(), layers["region"]
-    out[y0:y1, x0:x1] = (out[y0:y1, x0:x1] * layers["darken"][y0:y1, x0:x1, None]).astype(np.uint8)
-    (ph, pw), x, y, a = layers["alpha"].shape[:2], layers["x"], layers["y"], layers["alpha"]
+    out, (y0, y1, x0, x1), op = frame_bgr.copy(), layers["region"], max(0.0, min(1.0, float(opacity)))
+    out[y0:y1, x0:x1] = (out[y0:y1, x0:x1] * (1.0 - op * (1.0 - layers["darken"][y0:y1, x0:x1, None]))).astype(np.uint8)
+    (ph, pw), x, y, a = layers["alpha"].shape[:2], layers["x"], layers["y"], layers["alpha"] * op
     out[y:y+ph, x:x+pw] = np.clip(layers["rgb"]*a + out[y:y+ph, x:x+pw]*(1-a), 0, 255).astype(np.uint8)
     return out
 
@@ -182,7 +182,7 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
     beats = detect_beats(_under(base, audio["bgm"]), start_s=float(audio.get("bgm_in", 0.0)), dur=float(audio.get("bgm_dur", DURATION)), ffmpeg=exe) if manifest.get("beat_snap") and audio.get("bgm") else []
     plan, placements, tmp = plan_timeline(manifest, beats), [], out.with_name(out.stem + ".video.tmp.mp4")
     enc = subprocess.Popen([exe, "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}",
-                            "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", preset, "-crf", "16", "-pix_fmt", "yuv420p", str(tmp)], stdin=subprocess.PIPE)
+                            "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", preset, "-crf", "19", "-pix_fmt", "yuv420p", str(tmp)], stdin=subprocess.PIPE)
     try:
         for seg in plan:
             pack, layers = seg.get("pack"), None
@@ -193,7 +193,7 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
             rev, rev_s = seg.get("reveal"), min(float(seg.get("reveal_s", 0.45)), max(0.1, (seg["end"] - seg["start"]) / FPS))
             for k, frame in enumerate(_segment_frames(seg, base)):
                 if rev and (k / FPS) < rev_s: frame = apply_reveal(frame, (k + 0.5) / (rev_s * FPS), rev)
-                frame = apply_layers(frame, layers) if layers else frame
+                frame = apply_layers(frame, layers, min(1.0, (k + 1) / 5.0)) if layers else frame
                 for t in texts if isinstance(texts, list) else [texts]:
                     frame = render_kinetic_text(frame, t["text"], k / FPS - float(t.get("at", 0.0)), kind=t.get("kind", "pop"), font_path=manifest.get("font"), size=t.get("size", 88), anchor=t.get("anchor", 0.28))
                 enc.stdin.write(frame.tobytes())
