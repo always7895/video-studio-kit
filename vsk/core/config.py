@@ -46,7 +46,7 @@ def project_source(name: str, *, root: Root = None) -> str:
 
 def load_project(name: str, *, root: Root = None) -> dict[str, Any]:
     if not isinstance(name, str) or not _NAME.fullmatch(name): raise ConfigError("Invalid configuration name")
-    if project_source(name) == "overlay":
+    if project_source(name, root=root) == "overlay":
         _no_links(p := projects_dir_override() / f"{name}.yaml", "overlay"); doc = _doc(p, p.name)
     else: doc = _doc(_safe_file(_root(root), f"config/projects/{name}.yaml"), f"config/projects/{name}.yaml")
     if doc.get("id") != name or not isinstance(doc.get("root_key"), str) or not isinstance(doc.get("paths"), dict) or not isinstance(doc.get("qa"), dict):
@@ -136,6 +136,8 @@ def doctor(*, root: Root = None) -> dict[str, Any]:
     pins = {n: load_recipe(n, root=base)["workflow"]["sha256"] for n in recipes}
     for p in projects: build_project(p, root=base)
     load_registry("models", root=base), load_qa(root=base)
+    if "comfyui" not in _doc(_safe_file(base, "setup/pins.yaml"), "setup/pins.yaml") or "models" not in _doc(_safe_file(base, "setup/models.yaml"), "setup/models.yaml"):
+        raise ConfigError("setup/pins.yaml or setup/models.yaml missing required keys")
     for k, e in load_registry("workflows", root=base).get("workflows", {}).items():
         if k in pins and (e or {}).get("sha256") != pins[k]: raise ConfigError(f"Registry pin for {k} differs from its recipe")
     ov, pdir = local_config_override(), projects_dir_override()

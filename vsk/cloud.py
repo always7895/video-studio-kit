@@ -1,5 +1,5 @@
 """Colab Pro+ 5-GPU race orchestrator (H100, G4, A100, L4, T4): never rejects L4/T4; outputs are HOLD."""
-import copy, json, re
+import base64, copy, json, re
 from pathlib import Path
 import yaml
 from .core import ConfigError, build_graph, load_recipe
@@ -32,7 +32,7 @@ def shot_plan(shot: dict, tier: str, *, root: Root = None) -> dict:
         ov["last_image"] = _safe(shot.get("last_image") or img, "last_image")
     if recipe == "wan22_ti2v_5b":
         ov["width"], ov["height"] = TIERS[tier]["wan_size"]
-    return {"id": sid, "recipe": recipe, "inputs": sorted({img, ov.get("last_image", img)}), "graph": build_graph(recipe, ov, root=root)}
+    return {"id": sid, "recipe": recipe, **({"downgraded_from": want} if recipe != want else {}), "inputs": sorted({img, ov.get("last_image", img)}), "graph": build_graph(recipe, ov, root=root)}
 
 def build_race_bundle(out_dir, job_spec, drive_root: str, gpus=GPUS, *, root: Root = None) -> dict:
     """Emit race_manifest.json, race_worker.py (+ setup helpers) and race_worker.ipynb (create-only)."""
@@ -60,11 +60,12 @@ def build_race_bundle(out_dir, job_spec, drive_root: str, gpus=GPUS, *, root: Ro
              "race_worker.py": Path(__file__).with_name("race_worker.py").read_text(encoding="utf-8"),
              **{n: (setup / n).read_text(encoding="utf-8") for n in ("download_models.py", "install_comfyui.py")}}
     cell = lambda *src: {"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": [ln + "\n" for ln in src]}
+    b64 = base64.b64encode(json.dumps(files).encode("utf-8")).decode("ascii")
     files["race_worker.ipynb"] = json.dumps({"nbformat": 4, "nbformat_minor": 4, "metadata": {"accelerator": "GPU", "colab": {"provenance": []}, "kernelspec": {"name": "python3", "display_name": "Python 3"}},
         "cells": [{"cell_type": "markdown", "metadata": {}, "source": [f"# vsk GPU race: {job} (HOLD)\n"]},
                   cell("from google.colab import drive", "drive.mount('/content/drive')"),
-                  cell("import os, pathlib", "try:\n    from google.colab import userdata\n    os.environ['HF_TOKEN'] = userdata.get('HF_TOKEN') or ''\nexcept Exception:\n    pass",
-                       "d = pathlib.Path('/content/vsk_race'); d.mkdir(exist_ok=True)", f"for n, t in {dict(files)!r}.items(): (d / n).write_text(t)"),
+                  cell("import base64, json, os, pathlib", "try:\n    from google.colab import userdata\n    os.environ['HF_TOKEN'] = userdata.get('HF_TOKEN') or ''\nexcept Exception:\n    pass",
+                       "d = pathlib.Path('/content/vsk_race'); d.mkdir(exist_ok=True)", f"for n, t in json.loads(base64.b64decode({b64!r})).items(): (d / n).write_text(t, encoding='utf-8')"),
                   cell("!python /content/vsk_race/race_worker.py")]}, indent=1) + "\n"
     out.mkdir(parents=True, exist_ok=True)
     if clash := [n for n in files if (out / n).exists()]:

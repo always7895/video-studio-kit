@@ -15,12 +15,11 @@ def gpu_info() -> tuple[str, float]:
         return line.rsplit(",", 1)[0].strip(), float(line.rsplit(",", 1)[1]) / 1024
     except (OSError, subprocess.CalledProcessError, IndexError, ValueError): return "CPU", 0.0
 
-def claim_lock(job_dir: Path, info: dict, settle_s: float = 0.0) -> bool:
-    job_dir.mkdir(parents=True, exist_ok=True); lock_path, token = job_dir / "race.lock", uuid.uuid4().hex
-    try: fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError: return False
-    with os.fdopen(fd, "w") as fh: json.dump({**info, "token": token, "claimed_at": time.time()}, fh)
-    time.sleep(settle_s); claims = [json.loads(p.read_text(encoding="utf-8")) for p in job_dir.glob("race*.lock") if p.is_file()]
+def claim_lock(job_dir: Path, info: dict, settle_s: float = 0.0, lease_s: float = 3600.0) -> bool:
+    job_dir.mkdir(parents=True, exist_ok=True); token = uuid.uuid4().hex; lock_path = job_dir / f"race.{token}.lock"
+    with lock_path.open("x", encoding="utf-8") as fh: json.dump({**info, "token": token, "claimed_at": time.time()}, fh)
+    time.sleep(settle_s); now = time.time()
+    claims = [c for p in job_dir.glob("race*.lock") if p.is_file() for c in [json.loads(p.read_text(encoding="utf-8"))] if now - float(c.get("claimed_at", 0)) < lease_s]
     return bool(claims) and min(claims, key=lambda c: (c.get("claimed_at", 0), c.get("token", "")))["token"] == token
 
 def api(route: str, body: dict | None = None, timeout: int = 60) -> dict:
@@ -35,7 +34,10 @@ def prepare(m: dict, comfy: Path, cache: Path, recipes: set[str]) -> None:
     for model in (x for x in m["models"] if set(x["recipes"]) & recipes):
         dst, src = dm.target_path(comfy / "models", model), dm.target_path(cache, model); dst.parent.mkdir(parents=True, exist_ok=True)
         if dst.exists(): continue
-        if src.is_file() and src.stat().st_size == model["size"]: os.symlink(src, dst); continue
+        if src.is_file() and src.stat().st_size == model["size"]:
+            try: os.symlink(src, dst)
+            except OSError: shutil.copy2(src, dst)
+            continue
         if model.get("manual") and not os.environ.get("HF_TOKEN"): raise SystemExit(f"{model['name']} is gated: set HF_TOKEN")
         dm.download(model, dst)
         try: src.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(dst, src)
@@ -61,26 +63,31 @@ def run_graph(graph: dict, comfy: Path) -> list[Path]:
         try: api("/free", {"unload_models": True, "free_memory": True})
         except OSError: pass
 
-def fallback_x2(src: Path, out: Path) -> None:
+def fallback_x2(src: Path, out: Path, fps: float = 24.0) -> None:
     pre, vf = [], "scale=iw*2:ih*2:flags=lanczos+accurate_rnd+full_chroma_int"
     if shutil.which("realesrgan-ncnn-vulkan"):
         a, b = out.with_name(out.stem + "_in"), out.with_name(out.stem + "_up"); a.mkdir(parents=True, exist_ok=True); b.mkdir(parents=True, exist_ok=True)
         sh("ffmpeg", "-v", "error", "-y", "-i", src, a / "%05d.png"); sh("realesrgan-ncnn-vulkan", "-i", a, "-o", b, "-n", "realesrgan-x4plus", "-s", "4")
-        pre, src, vf = ["-framerate", "24"], b / "%05d.png", "scale=iw/2:ih/2:flags=lanczos"
+        pre, src, vf = ["-framerate", f"{fps:g}"], b / "%05d.png", "scale=iw/2:ih/2:flags=lanczos"
     sh("ffmpeg", "-v", "error", "-y", *pre, "-i", src, "-vf", vf, "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", out)
 
 def upscale(src: Path, dst: Path, up: dict, comfy: Path, work: Path) -> None:
     (tw, th), parts = up["target"], [src]; shutil.rmtree(work, ignore_errors=True); (frames := work / "frames").mkdir(parents=True)
-    if int(sh("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=height", "-of", "csv=p=0", src, capture_output=True, text=True).stdout.strip() or 0) < up["min_height"]:
+    probe = sh("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=height,r_frame_rate", "-of", "csv=p=0", src, capture_output=True, text=True).stdout.strip()
+    fps_s, h_s = (probe.split(",", 1) + ["0"])[:2] if "," in probe else ("24/1", probe or "0")
+    num, den = (float(x) for x in (fps_s.split("/") + ["1"])[:2]); fps = num / den if "/" in fps_s and den else 24.0
+    if int(h_s or 0) < up["min_height"]:
         sh("ffmpeg", "-v", "error", "-i", src, frames / "f_%05d.png"); total, parts = len(list(frames.glob("f_*.png"))), []
         for i, start in enumerate(range(1, total + 1, up["chunk_frames"])):
             name, graph = f"{src.stem}_c{i:03d}.mp4", json.loads(json.dumps(up["graph"]))
-            sh("ffmpeg", "-v", "error", "-y", "-framerate", "24", "-start_number", start, "-i", frames / "f_%05d.png", "-frames:v", min(up["chunk_frames"], total - start + 1), "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", comfy / "input" / name)
+            sh("ffmpeg", "-v", "error", "-y", "-framerate", f"{fps:g}", "-start_number", start, "-i", frames / "f_%05d.png", "-frames:v", min(up["chunk_frames"], total - start + 1), "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", cin := comfy / "input" / name)
             graph[up["file"][0]]["inputs"][up["file"][1]], graph[up["prefix"][0]]["inputs"][up["prefix"][1]] = name, f"vsk_race/{name[:-4]}_x2"
             try: parts.append(run_graph(graph, comfy)[0])
-            except Exception as exc: print("RelayVSR fallback:", str(exc)[:240]); fallback_x2(comfy / "input" / name, fb := work / f"fb_{i:03d}.mp4"); parts.append(fb)
-    (work / "list.txt").write_text("".join(f"file '{p}'\n" for p in parts), encoding="utf-8")
+            except Exception as exc: print("RelayVSR fallback:", str(exc)[:240]); fallback_x2(cin, fb := work / f"fb_{i:03d}.mp4", fps); parts.append(fb)
+            cin.unlink(missing_ok=True)
+    (work / "list.txt").write_text("".join(f"file '{str(p).replace(chr(39), chr(39)+chr(92)+chr(39)+chr(39))}'\n" for p in parts), encoding="utf-8")
     sh("ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", work / "list.txt", "-i", src, "-map", "0:v", "-map", "1:a?", "-vf", f"scale={tw}:{th}:flags=lanczos:force_original_aspect_ratio=increase,crop={tw}:{th}", "-c:v", "libx264", "-crf", "14", "-preset", "slow", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k", dst)
+    shutil.rmtree(work, ignore_errors=True)
 
 def main() -> int:
     m = json.loads(Path(__file__).with_name("race_manifest.json").read_text(encoding="utf-8"))

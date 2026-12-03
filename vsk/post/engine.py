@@ -107,17 +107,26 @@ def _fit(frame, zoom: float = 1.0):
     h, w = frame.shape[:2]; s = max(W / w, H / h) * zoom; cw, ch = W / s, H / s
     return cv2.resize(frame[int((h-ch)/2):int((h+ch)/2), int((w-cw)/2):int((w+cw)/2)], (W, H), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LANCZOS4)
 
+def _under(base: Path, rel: str) -> Path:
+    root = base.resolve()
+    if not (p := (root / rel).resolve()).is_relative_to(root): raise ValueError(f"path escapes manifest dir: {rel}")
+    return p
+
 def _segment_frames(seg: dict, base: Path):
     import cv2
     from ..qa.engine import _imread
     n = seg["end"] - seg["start"]
     if seg.get("endcard"):
-        card = _fit(_imread(base / seg["image"])); yield from (card for _ in range(n)); return
-    cap, pos, frame = cv2.VideoCapture(str(base / seg["src"])), -1, None
+        if (raw := _imread(_under(base, seg["image"]))) is None: raise FileNotFoundError(seg["image"])
+        card = _fit(raw); yield from (card for _ in range(n)); return
+    cap, pos, frame = cv2.VideoCapture(str(_under(base, seg["src"]))), -1, None
     src_fps = cap.get(cv2.CAP_PROP_FPS) or FPS
+    if not 1 <= src_fps <= 240: src_fps = FPS
     try:
+        if (t_in := float(seg.get("in", 0.0))) > 1.0:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, start_f := max(0, round(t_in * src_fps) - 2)); pos = start_f - 1
         for k in range(n):
-            target = round((float(seg.get("in", 0.0)) + k * float(seg.get("speed", 1.0)) / FPS) * src_fps)
+            target = round((t_in + k * float(seg.get("speed", 1.0)) / FPS) * src_fps)
             while pos < target:
                 ok, frame = cap.read()
                 if not ok: raise ValueError(f"{seg['src']}: source shorter than its shot")
@@ -132,7 +141,7 @@ def _mix(audio: dict, base: Path, offset: int) -> tuple[list[str], str] | None:
     parts = [f"[{offset+i}:a]" + (f"atrim={t.get('in',0.0)}:{t.get('in',0.0)+t.get('dur',DURATION)},asetpts=PTS-STARTPTS," if "dur" in t or "in" in t else "")
              + f"adelay={int(t.get('at',0)*1000)}:all=1,volume={t.get('gain_db',0.0)}dB[a{i}]" for i, t in enumerate(tracks)]
     amix = "".join(f"[a{i}]" for i in range(len(tracks))) + f"amix=inputs={len(tracks)}:normalize=0:duration=longest"
-    return [arg for t in tracks for arg in ("-i", str(base / t["path"]))], ";".join(parts) + f";{amix},apad,atrim=0:{DURATION}"
+    return [arg for t in tracks for arg in ("-i", str(_under(base, t["path"])))], ";".join(parts) + f";{amix},apad,atrim=0:{DURATION}"
 
 def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, preset: str = "medium") -> dict:
     from ..qa.engine import _imread
@@ -141,7 +150,7 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
     if out.exists(): raise FileExistsError(out)
     manifest, base = json.loads(manifest_path.read_text(encoding="utf-8")), manifest_path.parent
     exe, audio = ffmpeg or ffmpeg_exe(), manifest.get("audio", {})
-    beats = detect_beats(base / audio["bgm"]) if manifest.get("beat_snap") and audio.get("bgm") else []
+    beats = detect_beats(_under(base, audio["bgm"])) if manifest.get("beat_snap") and audio.get("bgm") else []
     plan, placements, tmp = plan_timeline(manifest, beats), [], out.with_name(out.stem + ".video.tmp.mp4")
     enc = subprocess.Popen([exe, "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}",
                             "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", preset, "-crf", "16", "-pix_fmt", "yuv420p", str(tmp)], stdin=subprocess.PIPE)
@@ -149,7 +158,7 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
         for seg in plan:
             pack, layers = seg.get("pack"), None
             if pack:
-                layers = pack_layers((H, W), _imread(base / pack["path"], -1), pack["box"], pack.get("shadow_alpha", 0.45), tuple(pack.get("key_dir", (0.4, -0.6))))
+                layers = pack_layers((H, W), _imread(_under(base, pack["path"]), -1), pack["box"], pack.get("shadow_alpha", 0.45), tuple(pack.get("key_dir", (0.4, -0.6))))
                 placements.append({k: layers[k] for k in ("box", "scale", "jitter_px")} | {"path": pack["path"], "frame": (seg["start"]+seg["end"])//2, "frames": [seg["start"], seg["end"]]})
             texts = seg.get("text") or []
             for k, frame in enumerate(_segment_frames(seg, base)):

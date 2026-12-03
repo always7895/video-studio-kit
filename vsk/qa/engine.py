@@ -193,31 +193,36 @@ def viral_audit(video_path, manifest_path=None, out_dir=None, *, ffmpeg: str | N
     out.mkdir(parents=True, exist_ok=True); manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8")) if manifest_path else {}
     cap = cv2.VideoCapture(str(video)); fps, width, height = cap.get(cv2.CAP_PROP_FPS) or 0.0, int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)); cap.release()
     places = _placements(manifest, Path(manifest_path).parent, fps or s["fps"]) if manifest_path else []
-    zoom_at, grays, hashes, thumbs, frame0, zooms = {p["frame"]: p for p in places if "frame" in p}, [], [], [], None, {}
+    zoom_at = {}
+    for p in places:
+        if "frame" in p: zoom_at.setdefault(p["frame"], []).append(p)
+    grays, hashes, thumbs, frame0, zooms = [], [], [], None, {}
     for i, (bgr, gray) in enumerate(_gray_frames(str(video), (96, 170))):
         frame0 = bgr if i == 0 else frame0; grays.append(gray.astype(np.float32)); sm = cv2.resize(gray, (9, 8), interpolation=cv2.INTER_AREA)
         hashes.append(int("".join("1" if v else "0" for v in (sm[:, 1:] > sm[:, :-1]).flatten()), 2))
         if fps and i % max(1, round(fps)) == 0: thumbs.append(cv2.resize(bgr, (135, 240)))
-        if (p := zoom_at.get(i)) and not zooms:
-            x, y, w, h = (int(v) for v in p["box"]); zooms["pack"] = cv2.resize(bgr[max(0, y-20):y+h+20, max(0, x-20):x+w+20], None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
+        for idx, p in enumerate(zoom_at.get(i, [])):
+            key = "pack" if not zooms and idx == 0 else f"pack_{len(zooms)}"
+            x, y, w, h = (int(v) for v in p["box"]); zooms[key] = cv2.resize(bgr[max(0, y-20):y+h+20, max(0, x-20):x+w+20], None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
     diffs = frame_diffs(grays); cuts = detect_cuts(diffs); bounds = [0] + [c + 1 for c in cuts] + [len(grays)]
     samples = [hashes[a:b][::max(1, (b - a) // 8)] for a, b in zip(bounds, bounds[1:])]
     reused = [[i, j] for i, j in combinations(range(len(samples)), 2) if samples[i] and sum(any((h ^ q).bit_count() <= 6 for q in samples[j]) for h in samples[i]) / len(samples[i]) >= 0.5]
     tail, expected = next((k for k, d in enumerate(reversed(diffs)) if d >= 0.3), len(diffs)), len(manifest.get("shots", [])) + bool(manifest.get("endcard")) if manifest else None
     try: audio = audio_metrics(video, ffmpeg or ffmpeg_exe())
     except FileNotFoundError: audio = {"skipped": "ffmpeg not found"}
-    dur_s, f0_m, st_s = round(len(grays) / fps, 3) if fps else None, round(float(np.mean(diffs[:3])), 3) if diffs else 0.0, round((tail + 1) / fps, 3) if fps and tail else 0.0
+    dur_s, f0_m, st_s = round(len(grays) / fps, 3) if fps else None, round(float(np.mean(diffs[:3])), 3) if diffs else 0.0, round(tail / fps, 3) if fps and tail else 0.0
     flags = [k for k, bad in {
         "resolution": (width, height) != (s["width"], s["height"]), "fps": abs(fps - s["fps"]) > 0.01, "duration": dur_s is None or abs(dur_s - s["duration_s"]) > 0.1,
         "shot_count": expected is not None and expected != len(bounds) - 1, "reused_segments": bool(reused), "static_frame0": f0_m < 0.5, "static_tail": st_s > s["static_tail_max_s"],
         "pack_scale": any((p.get("scale") or 0) > s["pack_scale_max"] for p in places), "pack_jitter": any(p.get("jitter_px", 0.0) > s["pack_jitter_max_px"] for p in places),
         "loudness": audio.get("integrated_lufs") is not None and abs(audio["integrated_lufs"] - s["lufs"]) > 1.0,
-        "true_peak": (audio.get("true_peak_dbtp") or -99.0) > s["true_peak_max_db"], "no_audio": audio.get("has_audio") is False, "synthetic_audio": bool(audio.get("synthetic_suspect"))}.items() if bad]
+        "true_peak": audio.get("true_peak_dbtp") is not None and audio["true_peak_dbtp"] > s["true_peak_max_db"], "no_audio": audio.get("has_audio") is False, "synthetic_audio": bool(audio.get("synthetic_suspect"))}.items() if bad]
     report = {"video": video.name, "width": width, "height": height, "fps": round(fps, 3), "frames": len(grays), "duration_s": dur_s, "cuts": cuts,
               "shots_detected": len(bounds) - 1, "shots_expected": expected, "reused_segments": reused, "frame0_motion": f0_m, "static_tail_s": st_s,
               "packs": places, "audio": audio, "flags": flags, "artifacts": [], "disposition": "HOLD", "note": "advisory screen; human sign-off required"}
     rows = [np.hstack(thumbs[i:i+10] + [np.zeros_like(thumbs[0])] * (10 - len(thumbs[i:i+10]))) for i in range(0, len(thumbs), 10)] if thumbs else []
-    for name, img in {"contact_1s.png": np.vstack(rows) if rows else None, "frame0.png": frame0, "pack_zoom_200.png": zooms.get("pack")}.items():
+    extras = {f"{k}_zoom_200.png" if k != "pack" else "pack_zoom_200.png": v for k, v in zooms.items()}
+    for name, img in ({"contact_1s.png": np.vstack(rows) if rows else None, "frame0.png": frame0} | extras).items():
         if img is not None and img.size: cv2.imencode(".png", img)[1].tofile(str(out / name)); report["artifacts"].append(name)
     (out / "qa_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
