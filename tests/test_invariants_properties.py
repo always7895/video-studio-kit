@@ -135,6 +135,17 @@ class InvariantPropertyProofTests(unittest.TestCase):
         for f in wide_chr:
             f[110:158, 81:86] = (200, 90, 220)
         self.assertFalse(check_pack_ring_halo(wide_chr, p_blue["pack_rgba"][..., 3], bg_ref_bgr=bg)["ok"])
+        # Sunlit high-contrast striped tabletop background passes when bg_ref_bgr is supplied, while injected white halo still fails
+        sunlit_bg = bg.copy()
+        for sy in range(95, 225, 16):
+            sunlit_bg[sy : sy + 6, 40:200] = (145, 165, 185)
+        p_sun = pack3d_fast_passes(sunlit_bg, pk, box, shadow_alpha=0.55)
+        sun_fr = [relight_pack_3d(sunlit_bg, p_sun, bg_ref_bgr=sunlit_bg, match_sharpness=False) for _ in range(4)]
+        self.assertTrue(check_pack_ring_halo(sun_fr, p_sun["pack_rgba"][..., 3], bg_ref_bgr=sunlit_bg)["ok"])
+        sun_halo = [np.clip(f.astype(np.int16), 0, 255).astype(np.uint8) for f in sun_fr]
+        for f in sun_halo:
+            f[110:158, 82:86] = np.clip(f[110:158, 82:86].astype(np.int16) + 60, 0, 255).astype(np.uint8)
+        self.assertFalse(check_pack_ring_halo(sun_halo, p_sun["pack_rgba"][..., 3], bg_ref_bgr=sunlit_bg)["ok"])
 
     def test_inv04_sharpness_and_inv05_3d_grounding_property_trials(self):
         rng = random.Random(202604)

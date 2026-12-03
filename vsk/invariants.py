@@ -371,12 +371,12 @@ def verify_all_invariants(
     for idx, s in enumerate(all_segs):
         sd = float(s.get("dur", 0.0))
         if s.get("pack"):
-            pack_segs.append((s.get("id", f"seg{idx}"), s["pack"], round(t_cur * fps), round((t_cur + sd) * fps), s.get("image")))
+            pack_segs.append((s.get("id", f"seg{idx}"), s["pack"], round(t_cur * fps), round((t_cur + sd) * fps), s.get("image"), s.get("src"), float(s.get("in", 0.0))))
         t_cur += sd
 
     # Measure INV-01..INV-05 on every pack segment in the encoded MP4
     pack_checks = []
-    for sid, pk, f_st, f_en, seg_img in pack_segs:
+    for sid, pk, f_st, f_en, seg_img, seg_src, seg_in in pack_segs:
         f_en = min(n_fr, f_en)
         cap = cv2.VideoCapture(str(vid_p))
         cap.set(cv2.CAP_PROP_POS_FRAMES, f_st)
@@ -408,6 +408,16 @@ def verify_all_invariants(
         if seg_img and seg_frames and (base / seg_img).is_file():
             raw_bg = _imread(base / seg_img, cv2.IMREAD_COLOR)
             if raw_bg is not None:
+                from .post.engine import _fit
+                bg_ref = _fit(raw_bg, out_w=seg_frames[0].shape[1], out_h=seg_frames[0].shape[0])
+        elif seg_src and seg_frames and (base / seg_src).is_file():
+            bg_cap = cv2.VideoCapture(str(base / seg_src))
+            bg_fps = float(bg_cap.get(cv2.CAP_PROP_FPS) or fps)
+            if seg_in > 0:
+                bg_cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, round(seg_in * bg_fps)))
+            ok_bg, raw_bg = bg_cap.read()
+            bg_cap.release()
+            if ok_bg and raw_bg is not None:
                 from .post.engine import _fit
                 bg_ref = _fit(raw_bg, out_w=seg_frames[0].shape[1], out_h=seg_frames[0].shape[0])
         inv03 = check_pack_ring_halo(seg_frames[:10], full_alpha, bg_ref_bgr=bg_ref) if full_alpha is not None else {"invariant": "INV-03", "ok": True, "skipped": "no full_alpha"}
