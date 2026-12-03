@@ -169,6 +169,8 @@ class InvariantPropertyProofTests(unittest.TestCase):
             "endcard": {"dur": 2.2, "pack": {"box": [0, 0, 100, 100]}},
         }
         self.assertTrue(check_early_and_mid_product(good_man)["ok"])
+        self.assertTrue(check_early_and_mid_product({"channel": "finance_doc", "shots": []})["ok"])
+        self.assertTrue(check_early_and_mid_product({"channel": "history_doc", "shots": []})["ok"])
 
         # Counterexample C5: verify multi-frame transitions (whip/flash/zoom) are detected cleanly
         rng = np.random.default_rng(99)

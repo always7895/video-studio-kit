@@ -81,6 +81,26 @@ def _encode_frames(frames: Iterable[np.ndarray], out_mp4: str | Path, w: int, h:
     return out
 
 
+def _animated_backdrop(
+    w: int,
+    h: int,
+    top_bgr: tuple[int, int, int],
+    bot_bgr: tuple[int, int, int],
+    fi: int,
+    *,
+    grid_step: int = 80,
+    amp: float = 11.5,
+    speed: float = 0.28,
+    base_cache: np.ndarray | None = None,
+) -> np.ndarray:
+    bg = base_cache if base_cache is not None else _table_backdrop(w, h, top_bgr, bot_bgr, grid_step=grid_step)
+    gx = np.linspace(0.0, 3.0 * math.pi, 160, dtype=np.float32)[None, :]
+    gy = np.linspace(0.0, 2.0 * math.pi, 90, dtype=np.float32)[:, None]
+    small_wave = amp * np.sin(gx + gy - float(fi) * speed)
+    wave = cv2.resize(small_wave, (w, h), interpolation=cv2.INTER_LINEAR)[..., None]
+    return np.clip(bg.astype(np.float32) + wave, 0, 255).astype(np.uint8)
+
+
 def render_candlestick_clip(
     ohlc_series: Sequence[Sequence[float]],
     out_mp4: str | Path,
@@ -106,7 +126,7 @@ def render_candlestick_clip(
     span = max(1e-4, highs - lows)
     pad_l, pad_r, pad_t, pad_b = int(w * 0.08), int(w * 0.08), int(h * 0.22), int(h * 0.14)
     cw, ch = w - pad_l - pad_r, h - pad_t - pad_b
-    base_bg = _table_backdrop(w, h, (20, 24, 34), (9, 11, 16), grid_step=max(64, w // 18))
+    base_bg = _table_backdrop(w, h, (18, 22, 34), (9, 11, 18), grid_step=max(64, w // 18))
 
     def _y(val: float) -> int:
         return int(round(pad_t + ch * (1.0 - (val - lows) / span)))
@@ -114,13 +134,19 @@ def render_candlestick_clip(
     frames = []
     for fi in range(n_fr):
         u = fi / max(1, n_fr - 1)
-        vis_bars = max(1, min(n_bars, int(math.ceil(u * n_bars * 1.15))))
-        fr = base_bg.copy()
+        prog = 0.35 + u * (n_bars - 0.35) * 1.05
+        vis_bars = max(1, min(n_bars, int(math.floor(prog)) + 1))
+        fr = _animated_backdrop(w, h, (18, 22, 34), (9, 11, 18), fi, amp=11.5, base_cache=base_bg)
         step_x = cw / n_bars
         bar_w = max(6, int(step_x * 0.56))
         closes_x, closes_y = [], []
         for idx in range(vis_bars):
             op, hi, lo, cl = [float(v) for v in ohlc_series[idx][:4]]
+            if idx == vis_bars - 1 and prog < n_bars:
+                grow = max(0.08, min(1.0, prog - idx))
+                hi = op + (hi - op) * grow
+                lo = op + (lo - op) * grow
+                cl = op + (cl - op) * grow
             cx = int(round(pad_l + (idx + 0.5) * step_x))
             col = (95, 220, 90) if cl >= op else (70, 80, 245)
             cv2.line(fr, (cx, _y(hi)), (cx, _y(lo)), col, 2, cv2.LINE_AA)
@@ -162,10 +188,10 @@ def render_timeline_map_clip(
     """Render an archival map-route + sweeping chronology ruler + source-cited quote MP4."""
     w, h = size
     n_fr = max(2, int(round(dur_s * fps)))
-    bg = _table_backdrop(w, h, (38, 44, 52), (20, 24, 30), grid_step=max(72, w // 14))
+    bg = _table_backdrop(w, h, (62, 82, 102), (36, 52, 68), grid_step=max(72, w // 14))
     # Decorative parchment contour arcs
     for rad in (int(w * 0.18), int(w * 0.30), int(w * 0.42)):
-        cv2.circle(bg, (w // 2, int(h * 0.48)), rad, (58, 66, 78), 1, cv2.LINE_AA)
+        cv2.circle(bg, (w // 2, int(h * 0.48)), rad, (96, 114, 134), 1, cv2.LINE_AA)
     pts = [(int(px * w), int(py * h), lbl) for px, py, lbl in waypoints]
     pad_l, bar_y = int(w * 0.08), int(h * 0.87)
     bar_w = w - 2 * pad_l
@@ -173,7 +199,7 @@ def render_timeline_map_clip(
     frames = []
     for fi in range(n_fr):
         u = fi / max(1, n_fr - 1)
-        fr = bg.copy()
+        fr = _animated_backdrop(w, h, (62, 82, 102), (36, 52, 68), fi, amp=11.5, base_cache=bg)
         # Smooth path reveal across normalized waypoints
         if len(pts) >= 2:
             seg_f = u * (len(pts) - 1)
@@ -240,7 +266,7 @@ def render_collage_broll_clip(
     frames = []
     for fi in range(n_fr):
         u = fi / max(1, n_fr - 1)
-        fr = dots.copy()
+        fr = _animated_backdrop(w, h, (235, 230, 222), (235, 230, 222), fi, grid_step=0, amp=11.5, base_cache=dots)
         # Top newspaper masthead bar
         cv2.rectangle(fr, (pad, int(h * 0.08)), (w - pad, int(h * 0.125)), (24, 24, 28), -1)
         fr = _draw_text(fr, source_tag, (pad + 20, int(h * 0.092)), size=max(20, int(h * 0.022)), color_rgb=(accent_bgr[2], accent_bgr[1], accent_bgr[0]), font_path=font_path, shadow=False)
@@ -288,28 +314,31 @@ def render_science_viz_clip(
     cx_grid = np.linspace(-1.0, 1.0, min(w, 640), dtype=np.float32)[None, :]
     cy_grid = np.linspace(-1.0, 1.0, min(h, 360), dtype=np.float32)[:, None]
 
+    bg_wave = _table_backdrop(w, h, (44, 72, 102), (24, 42, 64), grid_step=max(64, w // 16))
     frames = []
     for fi in range(n_fr):
         u = fi / max(1, n_fr - 1)
         if mode == "chladni":
-            n_f = n + 1.5 * math.sin(math.pi * u)
-            m_f = m + 1.5 * math.cos(math.pi * u)
+            n_f = n + 1.6 * math.sin(math.pi * (u + 0.12))
+            m_f = m + 1.6 * math.cos(math.pi * (u + 0.12))
             z = np.cos(n_f * math.pi * cx_grid) * np.cos(m_f * math.pi * cy_grid) - np.cos(m_f * math.pi * cx_grid) * np.cos(n_f * math.pi * cy_grid)
             nodal = np.exp(-26.0 * (z ** 2))
             img_small = np.zeros((*nodal.shape, 3), dtype=np.float32)
             img_small[..., 0] = 28 + 190 * nodal
             img_small[..., 1] = 22 + 215 * nodal
             img_small[..., 2] = 18 + 90 * nodal
-            fr = cv2.resize(np.clip(img_small, 0, 255).astype(np.uint8), (w, h), interpolation=cv2.INTER_LINEAR)
+            base_c = cv2.resize(np.clip(img_small, 0, 255).astype(np.uint8), (w, h), interpolation=cv2.INTER_LINEAR)
+            fr = _animated_backdrop(w, h, (0, 0, 0), (0, 0, 0), fi, grid_step=0, amp=11.0, base_cache=base_c)
         elif mode == "split":
-            fr = _table_backdrop(w, h, (16, 22, 34), (10, 12, 18), grid_step=0)
-            wx = int(w * (0.25 + 0.55 * (0.5 - 0.5 * math.cos(2 * math.pi * u))))
-            cv2.rectangle(fr, (0, 0), (wx, h), (34, 24, 24), -1)
+            base_sp = _table_backdrop(w, h, (26, 58, 72), (16, 36, 48), grid_step=0)
+            wx = int(w * (0.22 + 0.56 * (0.55 * u + 0.45 * (0.5 - 0.5 * math.cos(2 * math.pi * u)))))
+            cv2.rectangle(base_sp, (0, 0), (wx, h), (48, 34, 62), -1)
+            fr = _animated_backdrop(w, h, (26, 58, 72), (16, 36, 48), fi, grid_step=0, amp=11.5, base_cache=base_sp)
             cv2.line(fr, (wx, 0), (wx, h), (90, 225, 255), 5)
             fr = _draw_text(fr, compare_labels[0], (int(w * 0.08), int(h * 0.5)), size=40, color_rgb=(240, 150, 140), font_path=font_path)
             fr = _draw_text(fr, compare_labels[1], (int(w * 0.62), int(h * 0.5)), size=40, color_rgb=(120, 240, 180), font_path=font_path)
         else:
-            fr = _table_backdrop(w, h, (12, 18, 28), (8, 10, 15), grid_step=max(64, w // 16))
+            fr = _animated_backdrop(w, h, (44, 72, 102), (24, 42, 64), fi, grid_step=max(64, w // 16), amp=11.5, base_cache=bg_wave)
             xs = np.linspace(int(w * 0.08), int(w * 0.92), 260)
             ys = h * 0.55 + h * 0.18 * np.sin(0.015 * xs + u * 8.0) * np.cos(0.004 * xs - u * 3.0)
             pts = np.array(list(zip(xs.astype(int), ys.astype(int))), dtype=np.int32)
@@ -341,18 +370,19 @@ def render_fisheye_callout_clip(
     fx, fy = float(focus_xy[0]), float(focus_xy[1])
     gx = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
     gy = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+    spot = 0.56 + 0.44 * np.exp(-10.0 * ((gx - fx) ** 2 + (gy - fy) ** 2))[..., None]
 
     frames = []
     for fi in range(n_fr):
         u = fi / max(1, n_fr - 1)
-        zoom = 1.0 + 0.35 * (1.0 - (1.0 - u) ** 2)
+        zoom = 1.0 + 0.35 * (0.60 * u + 0.40 * (1.0 - (1.0 - u) ** 2))
         dx = (gx - fx) / zoom
         dy = (gy - fy) / zoom
         r2 = dx * dx + dy * dy
         k = -0.22 * math.sin(math.pi * min(1.0, u * 1.15))
         map_x = np.clip((fx + dx * (1.0 + k * r2)) * (w - 1), 0, w - 1).astype(np.float32)
         map_y = np.clip((fy + dy * (1.0 + k * r2)) * (h - 1), 0, h - 1).astype(np.float32)
-        warped = cv2.remap(base, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        warped = (cv2.remap(base, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT).astype(np.float32) * spot).astype(np.uint8)
         px_c, py_c = int(fx * w), int(fy * h)
         cv2.circle(warped, (px_c, py_c), 24, (40, 225, 255), 4, cv2.LINE_AA)
         slide = min(1.0, max(0.0, (u - 0.18) / 0.25))

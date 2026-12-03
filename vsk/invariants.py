@@ -246,6 +246,9 @@ def check_bgm_o1_continuity(
 
 def check_early_and_mid_product(manifest: Mapping[str, Any]) -> dict[str, Any]:
     """INV-07 (#75/#77/#86/#07): Ensure 3D product appears in <= 3.0s hook/early beat, mid-film, and finale."""
+    ch = str(manifest.get("channel", "")).strip()
+    if ch in ("finance_doc", "history_doc", "news_collage", "science_explainer"):
+        return {"invariant": "INV-07", "ok": True, "skipped": f"non_product_channel:{ch}"}
     dur_total = float(manifest.get("duration", 30.0))
     t = 0.0
     early_s, mid_s, end_s = [], [], []
