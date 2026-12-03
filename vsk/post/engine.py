@@ -26,21 +26,26 @@ def pack_layers(shape, pack_bgra, box, shadow_alpha: float = 0.45, key_dir=(0.4,
     rim = cv2.GaussianBlur(np.clip(-(cv2.Sobel(a, cv2.CV_32F, 1, 0, ksize=3)*kx + cv2.Sobel(a, cv2.CV_32F, 0, 1, ksize=3)*ky), -1, 1), (0, 0), 1.5) * a
     rgb = np.clip(pack_bgra[..., :3].astype(np.float32) * (1 + 0.22 * rim[..., None]), 0, 255)
     ao, ground = np.zeros((fh, fw), np.float32), min(y + ph, fh - 1)
-    cv2.ellipse(ao, (x + pw // 2, ground), (max(1, int(pw * 0.50)), max(2, int(ph * 0.045))), 0, 0, 360, 1.0, -1)
-    ao = cv2.GaussianBlur(ao, (0, 0), max(2.0, ph * 0.022))
+    cv2.ellipse(ao, (x + pw // 2, ground), (max(1, int(pw * 0.52)), max(2, int(ph * 0.052))), 0, 0, 360, 1.0, -1)
+    ao = cv2.GaussianBlur(ao, (0, 0), max(2.0, ph * 0.025))
     flat = np.ascontiguousarray(cv2.resize(a, (pw, max(1, int(ph * 0.28))), interpolation=cv2.INTER_AREA)[::-1])
     cast = cv2.GaussianBlur(cv2.warpAffine(flat, np.float32([[1, float(-kx / max(abs(ky), 0.2)), x], [0, 1, ground]]), (fw, fh)), (0, 0), max(2.0, ph * 0.035)) * 0.85
-    darken = 1.0 - shadow_alpha * np.clip(np.maximum(ao, cast), 0.0, 1.0)
+    dx, dy_s = int(round(-kx * pw * 0.07)), int(round(max(4, -ky * ph * 0.035)))
+    drop = cv2.GaussianBlur(cv2.warpAffine(a, np.float32([[1, 0, x + dx], [0, 1, y + dy_s]]), (fw, fh)), (0, 0), max(2.0, ph * 0.032)) * 0.60
+    darken = 1.0 - shadow_alpha * np.clip(np.maximum.reduce([ao, cast, drop]), 0.0, 1.0)
     ys, xs = np.nonzero(darken < 0.999)
     region = (int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1) if ys.size else (0, 0, 0, 0)
     return {"darken": darken, "region": region, "rgb": rgb, "alpha": a[..., None], "x": x, "y": y, "box": [x, y, pw, ph], "scale": round(scale, 6), "jitter_px": 0.0}
 
-def apply_layers(frame_bgr, layers: dict, opacity: float = 1.0):
+def apply_layers(frame_bgr, layers: dict, opacity: float = 1.0, dy: int = 0):
     import numpy as np
     out, (y0, y1, x0, x1), op = frame_bgr.copy(), layers["region"], max(0.0, min(1.0, float(opacity)))
-    out[y0:y1, x0:x1] = (out[y0:y1, x0:x1] * (1.0 - op * (1.0 - layers["darken"][y0:y1, x0:x1, None]))).astype(np.uint8)
-    (ph, pw), x, y, a = layers["alpha"].shape[:2], layers["x"], layers["y"], layers["alpha"] * op
-    out[y:y+ph, x:x+pw] = np.clip(layers["rgb"]*a + out[y:y+ph, x:x+pw]*(1-a), 0, 255).astype(np.uint8)
+    if y1 > y0 and x1 > x0: out[y0:y1, x0:x1] = (out[y0:y1, x0:x1] * (1.0 - op * (1.0 - layers["darken"][y0:y1, x0:x1, None]))).astype(np.uint8)
+    (ph, pw), x, ty = layers["alpha"].shape[:2], layers["x"], layers["y"] + int(dy)
+    yt, yb = max(0, ty), min(out.shape[0], ty + ph)
+    if yt < yb and op > 0:
+        sy, ey = yt - ty, yt - ty + (yb - yt); a = layers["alpha"][sy:ey] * op
+        out[yt:yb, x:x+pw] = np.clip(layers["rgb"][sy:ey] * a + out[yt:yb, x:x+pw] * (1 - a), 0, 255).astype(np.uint8)
     return out
 
 grounded_pack_composite = lambda frame_bgr, pack_bgra, box, shadow_alpha=0.45, key_dir=(0.4, -0.6): apply_layers(frame_bgr, pack_layers(frame_bgr.shape, pack_bgra, box, shadow_alpha, key_dir))
@@ -193,7 +198,8 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
             rev, rev_s = seg.get("reveal"), min(float(seg.get("reveal_s", 0.45)), max(0.1, (seg["end"] - seg["start"]) / FPS))
             for k, frame in enumerate(_segment_frames(seg, base)):
                 if rev and (k / FPS) < rev_s: frame = apply_reveal(frame, (k + 0.5) / (rev_s * FPS), rev)
-                frame = apply_layers(frame, layers, min(1.0, (k + 1) / 5.0)) if layers else frame
+                p = min(1.0, (k + 1) / 7.0)
+                frame = apply_layers(frame, layers, p, -int(round(22 * (1.0 - p) ** 2))) if layers else frame
                 for t in texts if isinstance(texts, list) else [texts]:
                     frame = render_kinetic_text(frame, t["text"], k / FPS - float(t.get("at", 0.0)), kind=t.get("kind", "pop"), font_path=manifest.get("font"), size=t.get("size", 88), anchor=t.get("anchor", 0.28))
                 enc.stdin.write(frame.tobytes())
