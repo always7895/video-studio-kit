@@ -1,0 +1,12 @@
+schema_version: 1
+id: pika_h3_fl2va
+kind: video
+description: "MiniMax H3 FL2VA (first and last frame) with the lightx2v Turbo v1.2 LoRA, 8 steps, 768x1344"
+workflow: {path: workflows/api/pika_h3_fl2va.api.json, sha256: c27edd2281a55f29d2f19cf5677ddd5e7418f5eda2a2672ea1f5da78faf9b48a}
+parameters: {model: {node: '1', input: unet_name}, text_encoder: {node: '2', input: clip_name}, video_vae: {node: '3', input: vae_name},
+  audio_vae: {node: '4', input: vae_name}, lora: {node: '5', input: lora_name}, lora_strength: {node: '5', input: strength_model},
+  steps: {node: '11', input: sigmas, encoding: sigma_schedule}, sampler: {node: '10', input: sampler_name}, seed: {node: '9', input: noise_seed},
+  width: {node: '7', input: width}, height: {node: '7', input: height}, frames: {node: '7', input: length}, prompt: {node: '7', input: prompt},
+  source_image: {node: '6', input: image}, last_image: {node: '16', input: image}, fps: {node: '80', input: fps}, filename_prefix: {node: '81', input: filename_prefix}}
+defaults: {model: minimax_h3_fl2va_pruned_int8_convrot.safetensors, lora: minimax_h3_fl2v_turbo_8step_v1.2_768p_comfyui_bf16.safetensors,
+  lora_strength: 1.0, sampler: euler, steps: {count: 8, sigmas: "1.0, 0.98, 0.95, 0.9, 0.82, 0.7, 0.52, 0.3, 0.0"}, width: 768, height: 1344, frames: 124}

@@ -1,0 +1,10 @@
+schema_version: 1
+id: relayvsr_x2
+kind: video
+description: "RelayVSR x2 video upscale: 1 step euler, sigmas 1.0 -> 0.0, VSR Decode detail 1.0 (feed 24-frame chunks)"
+workflow: {path: workflows/api/relayvsr_x2.api.json, sha256: 5abc636796414eed71703085ac4cf3cea485583be718e957d040c28ef9995170}
+parameters: {source_video: {node: '1', input: file}, model: {node: '3', input: unet_name}, vae: {node: '10', input: vae_name},
+  seed: {node: '6', input: noise_seed}, sampler: {node: '7', input: sampler_name}, steps: {node: '8', input: sigmas, encoding: sigma_schedule},
+  detail: {node: '11', input: detail}, fps: {node: '80', input: fps}, filename_prefix: {node: '81', input: filename_prefix}}
+defaults: {model: relayvsr_x2_lightx2v_int8_convrot.safetensors, vae: relayvsr_flash_vae_x2_fp32.safetensors, sampler: euler,
+  steps: {count: 1, sigmas: "1.0, 0.0"}, detail: 1.0, fps: 24.0}

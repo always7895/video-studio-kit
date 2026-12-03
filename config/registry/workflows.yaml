@@ -1,12 +1,8 @@
 schema_version: 1
-# SHA256 protects each source graph. After editing a graph, update its recipe pin.
+# SHA-256 protects each source graph; `vsk doctor` checks these match the recipe pins. After editing a graph, update both.
 workflows:
-  pika_h3:
-    path: workflows/api/pika_h3_ref2va.api.json
-    sha256: 98e5d71a4b7bd0d1c37c9ce05a987ab593cad056eae68623aee6bdccc4968eda
-  ph3:
-    path: workflows/api/ph3_still.api.json
-    sha256: a66ca7d93faae5ebf9165729db65a7371ea9600cd47a0a216b71f4cd5aef33b3
-  moss:
-    path: workflows/api/moss_still.api.json
-    sha256: 0212c7f605e588658ab594853b40c531865150d9dabf4c64baeb78e253ee6417
+  pika_h3: {path: workflows/api/pika_h3_ref2va.api.json, sha256: 73dc7fb199d969df64bf016f8977ffda66df9d01b87440729aaf924655e5d1b2}
+  pika_h3_fl2va: {path: workflows/api/pika_h3_fl2va.api.json, sha256: c27edd2281a55f29d2f19cf5677ddd5e7418f5eda2a2672ea1f5da78faf9b48a}
+  wan22_ti2v_5b: {path: workflows/api/wan22_ti2v_5b.api.json, sha256: 28e163fcc2bc8760b4191dcd2bfcba55aa8f1464c34863b034a4fd9f1f02ed30}
+  ltx25_distilled: {path: workflows/api/ltx25_distilled.api.json, sha256: cd93ae9d1c883a5b987cbde73c67a7f6601a40c40960540f7844e3de1dff724a}
+  relayvsr_x2: {path: workflows/api/relayvsr_x2.api.json, sha256: 5abc636796414eed71703085ac4cf3cea485583be718e957d040c28ef9995170}

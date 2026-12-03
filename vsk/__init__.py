@@ -1,2 +1,2 @@
-"""video-studio-kit: config-driven local ComfyUI video production kit."""
-__version__ = "0.1.0"
+"""video-studio-kit: config-driven ComfyUI video production kit (local and Colab), advisory QA, HOLD by default."""
+__version__ = "1.0.0"

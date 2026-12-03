@@ -22,8 +22,8 @@ paths: {{character_masters: a, output: b}}
 qa: {{profile: standard, face_cosine_min: 0.5, disposition: HOLD}}
 steps:
   - name: s
-    recipe: moss
-    overrides: {{prompt: "x", filename_prefix: vsk/o/s}}
+    recipe: wan22_ti2v_5b
+    overrides: {{prompt: "x", source_image: "s.png", filename_prefix: vsk/o/s}}
 """
 
 

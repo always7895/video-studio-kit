@@ -1,0 +1,12 @@
+schema_version: 1
+id: ltx25_distilled
+kind: video
+description: "LTX-2.5 22B distilled image-to-video, 8 steps, frames 8n+1, latent x2 upsample to 1088x1920 (gated: manual download)"
+workflow: {path: workflows/api/ltx25_distilled.api.json, sha256: cd93ae9d1c883a5b987cbde73c67a7f6601a40c40960540f7844e3de1dff724a}
+parameters: {model: {node: '1', input: unet_name}, text_encoder: {node: '2', input: clip_name}, vae: {node: '3', input: vae_name},
+  prompt: {node: '4', input: text}, negative: {node: '5', input: text}, source_image: {node: '7', input: image}, width: {node: '8', input: width},
+  height: {node: '8', input: height}, frames: {node: '8', input: length}, seed: {node: '11', input: noise_seed}, sampler: {node: '12', input: sampler_name},
+  steps: {node: '13', input: sigmas, encoding: sigma_schedule}, upscaler: {node: '15', input: model_name}, fps: {node: '80', input: fps},
+  filename_prefix: {node: '81', input: filename_prefix}}
+defaults: {width: 544, height: 960, frames: 121, sampler: euler, fps: 24.0,
+  steps: {count: 8, sigmas: "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"}}
