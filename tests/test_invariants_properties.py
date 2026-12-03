@@ -131,6 +131,12 @@ class InvariantPropertyProofTests(unittest.TestCase):
             sharp_sticker[130:254, 72:160] = np.stack([pat, pat, pat], axis=-1).astype(np.uint8)
             sh_bad = check_pack_sharpness_ratio(sharp_sticker, box, max_ratio=3.0)
             self.assertFalse(sh_bad["ok"], f"Sharp sticker over blurry table escaped INV-04: {sh_bad}")
+        # Shallow-DOF blurred tabletop with 3D MTF match passes INV-04 cleanly while crisp C3 sticker fails
+        dof_bg = cv2.GaussianBlur(_make_textured_table(random.Random(77), base=130), (0, 0), 1.0)
+        pk_hi = _make_pack_rgba(random.Random(78))
+        p_dof = pack3d_fast_passes(dof_bg, pk_hi, (72, 130, 88, 124), form_factor="stand_pouch")
+        comp_dof = relight_pack_3d(dof_bg, p_dof, bg_ref_bgr=dof_bg)
+        self.assertTrue(check_pack_sharpness_ratio(comp_dof, (72, 130, 88, 124), p_dof["pack_rgba"][130:254, 72:160, 3], max_ratio=3.0)["ok"])
 
     def test_inv06_o1_bgm_continuity_rejects_dropouts(self):
         exe = shutil.which("ffmpeg")

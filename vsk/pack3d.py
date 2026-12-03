@@ -738,13 +738,27 @@ def relight_pack_3d(
     out = frame_bgr.astype(np.float32)
     fh, fw = out.shape[:2]
     x, y, w, h = [int(v) for v in passes["box"]]
+    pk_full = passes["pack_rgba"]
+    nm_full = passes["normal_rgb"]
+    sh = passes["shadow_rgba"]
+    rf = passes.get("reflection_rgba")
+    if pk_full.shape[:2] != (fh, fw):
+        ph_p, pw_p = pk_full.shape[:2]
+        sx_p, sy_p = fw / max(1, pw_p), fh / max(1, ph_p)
+        pk_full = cv2.resize(pk_full, (fw, fh), interpolation=cv2.INTER_AREA if pw_p > fw else cv2.INTER_LANCZOS4)
+        nm_full = cv2.resize(nm_full, (fw, fh), interpolation=cv2.INTER_LINEAR)
+        if sh is not None and sh.shape[:2] == (ph_p, pw_p):
+            sh = cv2.resize(sh, (fw, fh), interpolation=cv2.INTER_LINEAR)
+        if rf is not None and rf.shape[:2] == (ph_p, pw_p):
+            rf = cv2.resize(rf, (fw, fh), interpolation=cv2.INTER_LINEAR)
+        x, y, w, h = round(x * sx_p), round(y * sy_p), round(w * sx_p), round(h * sy_p)
     x0, y0 = max(0, x), max(0, y)
     x1, y1 = min(fw, x + w), min(fh, y + h)
     if x1 <= x0 or y1 <= y0:
         return frame_bgr.copy()
 
     # 1. Extract exact 3D bottom-contact silhouette AO + Cycles directional shadow catcher pass
-    pa_full = passes["pack_rgba"][..., 3] > 64
+    pa_full = pk_full[..., 3] > 64
     roi_pa = pa_full[y0:y1, x0:x1]
     col_ok = roi_pa.any(axis=0)
     h_roi = y1 - y0
@@ -770,13 +784,11 @@ def relight_pack_3d(
     in_foot_x[0, max(0, x0 - pad_x) : min(fw, x1 + pad_x)] = 1.0
     below_base = below_base * cv2.GaussianBlur(in_foot_x, (0, 0), 8.0)
 
-    sh = passes["shadow_rgba"]
     sa = (sh[..., 3].astype(np.float32) / 255.0) if (sh is not None and sh.shape[:2] == (fh, fw)) else np.zeros((fh, fw), dtype=np.float32)
     ao_comb = np.clip(np.maximum(sa * 0.95, (0.58 * ao_tight + 0.24 * ao_soft) * below_base), 0.0, 0.85)
     out = out * (1.0 - ao_comb[..., None])
 
     # 2. Specular tabletop reflection suppressed strictly inside 0..12px contact AO crease
-    rf = passes.get("reflection_rgba")
     if rf is not None and rf.shape[:2] == (fh, fw):
         clear_crease = np.clip((np.maximum(0.0, dist_down) - 12.0) / 10.0, 0.0, 1.0)
         rl = rf[..., :3].astype(np.float32)
@@ -788,8 +800,8 @@ def relight_pack_3d(
         out = np.clip(out + rl * refl_w, 0.0, 255.0)
 
     # 3. Normal-mapped dynamic relighting + #57 MTF optical softness match + rim decontamination
-    pk = passes["pack_rgba"][y0:y1, x0:x1]
-    nm = passes["normal_rgb"][y0:y1, x0:x1].astype(np.float32) / 127.5 - 1.0
+    pk = pk_full[y0:y1, x0:x1]
+    nm = nm_full[y0:y1, x0:x1].astype(np.float32) / 127.5 - 1.0
     pa = pk[..., 3].astype(np.float32) / 255.0
     prgb = pk[..., :3].astype(np.float32)
 
@@ -800,32 +812,47 @@ def relight_pack_3d(
     roi_bg = frame_bgr[sy0:sy1, sx0:sx1].astype(np.float32)
     if bg_ref_bgr is not None:
         ref_bg = bg_ref_bgr[sy0:sy1, sx0:sx1].astype(np.float32)
-        # Estimate subtle lateral & vertical illumination shift from frame-to-frame video changes
         cur_m, ref_m = float(roi_bg.mean()), max(8.0, float(ref_bg.mean()))
         gain = float(np.clip(0.5 + 0.5 * (cur_m / ref_m), 0.85, 1.15))
         lx = float(np.clip((float(roi_bg[:, roi_bg.shape[1] // 2 :].mean()) - float(roi_bg[:, : roi_bg.shape[1] // 2].mean())) / 80.0, -0.35, 0.35))
         prgb = prgb * (gain + 0.06 * nm[..., 0:1] * lx + 0.04 * nm[..., 2:3] * (gain - 1.0))
 
-    # Gentle MTF optical match toward tabletop Laplacian variance (#57: avoid razor-sharp 10x sticker cliff)
+    # Measure surrounding non-pack tabletop variance using check_pack_sharpness_ratio geometry
+    pad_s = max(32, min(w, h) // 4)
+    bs0, bs1 = max(0, y0 - pad_s), min(fh, y1 + pad_s)
+    bx0, bx1 = max(0, x0 - pad_s), min(fw, x1 + pad_s)
+    g_bg_box = cv2.cvtColor(frame_bgr[bs0:bs1, bx0:bx1], cv2.COLOR_BGR2GRAY)
+    sur_mask = np.ones(g_bg_box.shape, dtype=bool)
+    sur_mask[y0 - bs0 : y1 - bs0, x0 - bx0 : x1 - bx0] = False
+    sur_lap = cv2.Laplacian(g_bg_box, cv2.CV_64F)[sur_mask]
+    var_bg = float(sur_lap.var()) if sur_lap.size else 12.0
+
+    # Camera-correlated sensor grain BEFORE MTF check (smoothed to avoid artificial Laplacian spikes)
+    g_std = float(np.clip((roi_bg - cv2.GaussianBlur(roi_bg, (0, 0), 1.2)).std(), 0.4, 2.0))
+    g_scale = 0.25 if var_bg < 30.0 else 0.35
+    raw_noise = np.random.default_rng(grain_seed + w * 31 + h).normal(0.0, g_std * g_scale, prgb.shape[:2]).astype(np.float32)
+    prgb = prgb + cv2.GaussianBlur(raw_noise, (0, 0), 0.7)[..., None]
+
+    # Optical MTF match on eroded pack interior (#57: avoid sharp cutout cliff on shallow-DOF tabletops)
+    eff_bg = max(12.0, var_bg)
     if match_sharpness and prgb.shape[0] >= 32 and prgb.shape[1] >= 32:
-        g_pk = cv2.cvtColor(np.clip(prgb, 0, 255).astype(np.uint8), cv2.COLOR_BGR2GRAY)
-        g_bg = cv2.cvtColor(frame_bgr[sy0:sy1, sx0:sx1], cv2.COLOR_BGR2GRAY)
-        var_pk = float(cv2.Laplacian(g_pk, cv2.CV_64F).var())
-        var_bg = max(12.0, float(cv2.Laplacian(g_bg, cv2.CV_64F).var()))
-        if var_pk > var_bg * 2.1:
-            sigma = float(np.clip(0.32 * math.sqrt(min(6.0, var_pk / (var_bg * 1.6) - 1.0)), 0.25, 0.72))
-            blurred = cv2.GaussianBlur(prgb, (0, 0), sigma)
-            blend_w = float(np.clip((var_pk / var_bg - 2.0) / 8.0, 0.15, 0.55))
-            prgb = prgb * (1.0 - blend_w) + blurred * blend_w
+        core = cv2.erode((pa > 0.5).astype(np.uint8), np.ones((5, 5), np.uint8), iterations=1) > 0
+        def _core_var(arr: np.ndarray) -> float:
+            g = cv2.cvtColor(np.clip(arr, 0, 255).astype(np.uint8), cv2.COLOR_BGR2GRAY)
+            lp = cv2.Laplacian(g, cv2.CV_64F)
+            return float(lp[core].var()) if core.any() else float(lp.var())
+        if _core_var(prgb) > eff_bg * 2.25:
+            cand = prgb
+            for sigma, blend_w in ((0.55, 0.55), (0.75, 0.72), (0.95, 0.85), (1.20, 0.94), (1.50, 1.0)):
+                cand = prgb * (1.0 - blend_w) + cv2.GaussianBlur(prgb, (0, 0), sigma) * blend_w
+                if _core_var(cand) <= eff_bg * 2.35:
+                    break
+            prgb = cand
 
     # Decontaminate outer semi-transparent rim and blend subtle perimeter light wrap
     edge_band = np.clip(pa - cv2.erode(pa, np.ones((3, 3), np.uint8), iterations=1), 0.0, 1.0) * pa * 0.16
     bg_under = cv2.GaussianBlur(out[y0:y1, x0:x1], (0, 0), 3.0)
     prgb = prgb * (1.0 - edge_band[..., None]) + bg_under * edge_band[..., None]
-
-    # Subtle sensor grain match
-    g_std = float(np.clip((roi_bg - cv2.GaussianBlur(roi_bg, (0, 0), 1.2)).std(), 0.8, 2.4))
-    prgb = prgb + np.random.default_rng(grain_seed + w * 31 + h).normal(0.0, g_std * 0.55, (*prgb.shape[:2], 1)).astype(np.float32)
 
     out[y0:y1, x0:x1] = np.clip(prgb * pa[..., None] + out[y0:y1, x0:x1] * (1.0 - pa[..., None]), 0.0, 255.0)
     return out.astype(np.uint8)
