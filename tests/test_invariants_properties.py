@@ -124,6 +124,17 @@ class InvariantPropertyProofTests(unittest.TestCase):
         for f in nat_bad:
             f[110:158, 82:86] = (240, 240, 240)
         self.assertFalse(check_pack_ring_halo(nat_bad, p_nat["pack_rgba"][..., 3], bg_ref_bgr=nat_bg)["ok"])
+        # Saturated blue box with yuv420p chroma spillover at 1-2px perimeter passes INV-03, while 4px wide fringe fails
+        pk_blue = np.zeros((120, 80, 4), dtype=np.uint8)
+        pk_blue[8:112, 8:72] = (210, 45, 25, 255)
+        p_blue = pack3d_fast_passes(bg, pk_blue, box, shadow_alpha=0.55)
+        comp_blue = relight_pack_3d(bg, p_blue, bg_ref_bgr=bg, match_sharpness=False)
+        comp_420 = cv2.cvtColor(cv2.cvtColor(comp_blue, cv2.COLOR_BGR2YUV_I420), cv2.COLOR_YUV2BGR_I420)
+        self.assertTrue(check_pack_ring_halo([comp_420] * 4, p_blue["pack_rgba"][..., 3], bg_ref_bgr=bg)["ok"])
+        wide_chr = [comp_420.copy() for _ in range(4)]
+        for f in wide_chr:
+            f[110:158, 81:86] = (200, 90, 220)
+        self.assertFalse(check_pack_ring_halo(wide_chr, p_blue["pack_rgba"][..., 3], bg_ref_bgr=bg)["ok"])
 
     def test_inv04_sharpness_and_inv05_3d_grounding_property_trials(self):
         rng = random.Random(202604)

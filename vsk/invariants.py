@@ -117,7 +117,7 @@ def check_pack_ring_halo(
         if lab_bg is not None:
             dL_raw = lab[:, :, 0] - lab_bg[:, :, 0]
             dab_raw = np.hypot(lab[:, :, 1] - lab_bg[:, :, 1], lab[:, :, 2] - lab_bg[:, :, 2])
-            cand = cand & ((dL_raw > 10.0) | (dab_raw > 10.0))
+            cand = cand & ((dL_raw > 10.0) | ((dL_raw >= -2.0) & (dab_raw > 16.0) & (dist > 2.5)))
         n_cc, labels, stats, _ = cv2.connectedComponentsWithStats(cand.astype(np.uint8), connectivity=8)
         cur_blocks: list[np.ndarray] = []
         for cid in range(1, n_cc):
