@@ -275,6 +275,7 @@ key_data.energy = float(cfg.get("key_energy", 82.0))
 key_data.size = 1.85
 key_data.color = tuple(float(c) for c in cfg.get("key_color", (1.0, 0.98, 0.95)))
 key_obj = bpy.data.objects.new("VSK_Key", key_data)
+key_obj.visible_glossy = False
 key_obj.location = (kx * 2.6, -2.0, max(2.0, -ky * 2.8 + 1.5))
 key_obj.rotation_euler = (target - key_obj.location).to_track_quat("-Z", "Y").to_euler()
 sc.collection.objects.link(key_obj)
@@ -283,6 +284,7 @@ fill_data = bpy.data.lights.new("VSK_FrontFill", type="AREA")
 fill_data.energy = float(cfg.get("fill_energy", 34.0))
 fill_data.size = 2.6
 fill_obj = bpy.data.objects.new("VSK_FrontFill", fill_data)
+fill_obj.visible_glossy = False
 fill_obj.location = (-kx * 1.4, -2.8, 1.35)
 fill_obj.rotation_euler = (target - fill_obj.location).to_track_quat("-Z", "Y").to_euler()
 sc.collection.objects.link(fill_obj)
@@ -291,6 +293,7 @@ rim_data = bpy.data.lights.new("VSK_Rim", type="AREA")
 rim_data.energy = float(cfg.get("rim_energy", 18.0))
 rim_data.size = 1.2
 rim_obj = bpy.data.objects.new("VSK_Rim", rim_data)
+rim_obj.visible_glossy = False
 rim_obj.location = (-kx * 2.2, 2.0, 2.1)
 rim_obj.rotation_euler = (target - rim_obj.location).to_track_quat("-Z", "Y").to_euler()
 sc.collection.objects.link(rim_obj)
@@ -300,11 +303,15 @@ mode = cfg.get("render_mode", "still_passes")
 if mode == "hero_orbit":
     sc.render.film_transparent = False
     sc.render.image_settings.color_mode = "RGB"
-    sc.cycles.samples = int(cfg.get("samples", 16))
+    sc.cycles.samples = int(cfg.get("samples", 3))
+    sc.cycles.max_bounces = 2
+    sc.cycles.diffuse_bounces = 1
+    sc.cycles.glossy_bounces = 1
+    sc.cycles.denoising_input_passes = "RGB_ALBEDO"
     tbl_col = cfg.get("table_color", [0.06, 0.06, 0.07])
     bs = shadow_mat.node_tree.nodes.get("Principled BSDF")
     bs.inputs["Base Color"].default_value = (tbl_col[0], tbl_col[1], tbl_col[2], 1.0)
-    bs.inputs["Roughness"].default_value = float(cfg.get("table_roughness", 0.24))
+    bs.inputs["Roughness"].default_value = max(0.32, float(cfg.get("table_roughness", 0.34)))
     bs.inputs["Specular IOR Level"].default_value = 0.65
     bs.inputs["Coat Weight"].default_value = 0.35
     tex_n = shadow_mat.node_tree.nodes.new("ShaderNodeTexNoise")
@@ -314,10 +321,8 @@ if mode == "hero_orbit":
     bump.inputs["Strength"].default_value = 0.06
     shadow_mat.node_tree.links.new(tex_n.outputs["Fac"], bump.inputs["Height"])
     shadow_mat.node_tree.links.new(bump.outputs["Normal"], bs.inputs["Normal"])
-    cam_data.dof.use_dof = True
-    cam_data.dof.focus_distance = (target - cam.location).length
-    cam_data.dof.aperture_fstop = 4.2
-    # Add moody studio backdrop wall behind table for rich cinematic gradient & bokeh depth
+    cam_data.dof.use_dof = False
+    # Add moody studio backdrop wall behind table for rich cinematic gradient
     bpy.ops.mesh.primitive_plane_add(size=18.0, location=(0.0, 5.5, 4.0))
     wall = bpy.context.active_object
     wall.rotation_euler = (math.radians(90.0), 0.0, 0.0)
@@ -328,35 +333,58 @@ if mode == "hero_orbit":
     wall.data.materials.append(wmat)
     sc.cycles.use_denoising = True
     sc.cycles.denoiser = "OPENIMAGEDENOISE"
-    n_fr = int(cfg.get("n_frames", 54))
-    az0, az1 = [float(v) for v in cfg.get("azimuth_range", (-14.0, 6.0))]
+
+    # Render one full-frame clean studio background plate (package hidden), then fast border-cropped motion sequence
+    az0, az1 = [float(v) for v in cfg.get("azimuth_range", (-18.0, 8.0))]
     el0, el1 = [float(v) for v in cfg.get("elev_range", (elev_deg, elev_deg + 3.0))]
+    mid_az, mid_el = math.radians(0.5 * (az0 + az1)), math.radians(0.5 * (el0 + el1))
+    mid_vdir = mathutils.Vector((math.sin(mid_az) * math.cos(mid_el), -math.cos(mid_az) * math.cos(mid_el), math.sin(mid_el)))
+    cam.location = target + mid_vdir * (cam_dist * 1.15)
+    cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
+    cam.data.shift_x, cam.data.shift_y = 0.0, -0.02
+    bpy.context.view_layer.update()
+    for ob in pack_objs: ob.hide_render = True
+    sc.render.use_border = False
+    sc.render.filepath = str(out_dir / "bg_plate.png")
+    bpy.ops.render.render(write_still=True)
+    for ob in pack_objs: ob.hide_render = False
+
+    b_xmin, b_xmax, b_ymin, b_ymax = 0.0, 1.0, 0.0, 0.78
+    sc.render.use_border = True
+    sc.render.use_crop_to_border = True
+    sc.render.border_min_x, sc.render.border_max_x = b_xmin, b_xmax
+    sc.render.border_min_y, sc.render.border_max_y = b_ymin, b_ymax
+
+    n_fr = int(cfg.get("n_frames", 48))
     fr_dir = out_dir / "frames"; fr_dir.mkdir(parents=True, exist_ok=True)
+    max_scale_seen = 0.0
     for fi in range(n_fr):
         u = fi / max(1, n_fr - 1)
         ease = u * u * (3.0 - 2.0 * u)
-        d_cur = cam_dist * (1.12 - 0.12 * ease)
+        d_cur = cam_dist * (1.28 - 0.22 * ease)
         az = math.radians(az0 + (az1 - az0) * ease)
         el = math.radians(el0 + (el1 - el0) * math.sin(math.pi * 0.5 * u))
         vdir = mathutils.Vector((math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)))
         cam.location = target + vdir * d_cur
         cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
         cam.data.shift_x, cam.data.shift_y = 0.0, -0.02
-        cam_data.dof.focus_distance = (target - cam.location).length
         bpy.context.view_layer.update()
-        # Prove scale <= 1.0 at frame 0 & final frame!
-        if fi in (0, n_fr - 1):
+        if fi in (0, n_fr // 2, n_fr - 1):
             xs, ys = [], []
             for ob in pack_objs:
                 for vert in ob.data.vertices:
                     co = world_to_camera_view(sc, cam, ob.matrix_world @ vert.co)
                     xs.append(co.x * fw); ys.append((1.0 - co.y) * fh)
             s_cur = max((max(xs)-min(xs))/max(1, pw_px), (max(ys)-min(ys))/max(1, ph_px))
+            max_scale_seen = max(max_scale_seen, s_cur)
             if s_cur > 1.0 + 1e-6:
                 raise RuntimeError(f"Hero orbit frame {fi} exceeded native scale: {s_cur:.4f}")
         sc.render.filepath = str(fr_dir / f"f_{fi:04d}.png")
         bpy.ops.render.render(write_still=True)
-    (out_dir / "hero_meta.json").write_text(json.dumps({"n_frames": n_fr, "effective_scale": round(eff_scale, 5), "form_factor": form}), encoding="utf-8")
+    (out_dir / "hero_meta.json").write_text(json.dumps({
+        "n_frames": n_fr, "effective_scale": round(max_scale_seen or eff_scale, 5), "form_factor": form,
+        "border": [b_xmin, b_xmax, b_ymin, b_ymax]
+    }), encoding="utf-8")
 else:
     # Pass 1: 3D Package RGBA
     sc.render.film_transparent = True
@@ -522,7 +550,7 @@ def render_3d_passes(
     cfg_p.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     scr_p.write_text(_BLENDER_PASS_SCRIPT, encoding="utf-8")
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": "-1"}
-    subprocess.run([_blender_exe(blender), "--background", "--python", str(scr_p), "--", str(cfg_p)], check=True, capture_output=True, text=True, env=env)
+    subprocess.run([_blender_exe(blender), "--background", "--python-exit-code", "1", "--python", str(scr_p), "--", str(cfg_p)], check=True, capture_output=True, text=True, env=env)
     meta = json.loads((od / "meta.json").read_text(encoding="utf-8"))
     meta["source_sha256"] = _sha256(pp)
     meta["box"] = meta["proj_box"]
@@ -537,7 +565,7 @@ def render_3d_hero_clip(
     box: Sequence[int],
     out_mp4: str | Path,
     *,
-    n_frames: int = 54,
+    n_frames: int = 48,
     form_factor: str = "box",
     front_split_u: float = 0.85,
     dual_split_x: float = 0.505,
@@ -547,11 +575,11 @@ def render_3d_hero_clip(
     elevation_deg: float = 9.0,
     azimuth_range: tuple[float, float] = (-14.0, 6.0),
     elev_range: tuple[float, float] = (8.0, 12.0),
-    samples: int = 10,
+    samples: int = 3,
     blender: str | Path | None = None,
     ffmpeg: str = "ffmpeg",
 ) -> dict[str, Any]:
-    """Render a camera-orbit 3D Cycles hero clip with INV-01 scale <= 1.0 guarantee on every frame."""
+    """Render a camera-orbit 3D Cycles hero clip via border crop + bg plate feather with INV-01 scale <= 1.0 guarantee."""
     pp, mp4 = Path(pack_path).resolve(), Path(out_mp4).resolve()
     mp4.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as td:
@@ -571,11 +599,38 @@ def render_3d_hero_clip(
         cfg_p.write_text(json.dumps(cfg), encoding="utf-8")
         scr_p.write_text(_BLENDER_PASS_SCRIPT, encoding="utf-8")
         env = {**os.environ, "CUDA_VISIBLE_DEVICES": "-1"}
-        subprocess.run([_blender_exe(blender), "--background", "--python", str(scr_p), "--", str(cfg_p)], check=True, capture_output=True, text=True, env=env)
-        subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-framerate", str(FPS),
-                        "-i", str(od / "frames" / "f_%04d.png"), "-c:v", "libx264", "-preset", "medium", "-crf", "19",
-                        "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(mp4)], check=True)
+        subprocess.run([_blender_exe(blender), "--background", "--python-exit-code", "1", "--python", str(scr_p), "--", str(cfg_p)], check=True, capture_output=True, text=True, env=env)
         hmeta = json.loads((od / "hero_meta.json").read_text(encoding="utf-8"))
+        bg_plate = cv2.imdecode(np.fromfile(str(od / "bg_plate.png"), dtype=np.uint8), cv2.IMREAD_COLOR)
+        b_xmin, b_xmax, b_ymin, b_ymax = hmeta["border"]
+        x0, y0 = round(b_xmin * W), round((1.0 - b_ymax) * H)
+        enc = subprocess.Popen(
+            [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
+             "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", "19",
+             "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(mp4)],
+            stdin=subprocess.PIPE,
+        )
+        w_mask = None
+        try:
+            for fi in range(n_frames):
+                cr = cv2.imdecode(np.fromfile(str(od / "frames" / f"f_{fi:04d}.png"), dtype=np.uint8), cv2.IMREAD_COLOR)
+                ch, cw = cr.shape[:2]
+                if w_mask is None:
+                    fpx = 56
+                    wx = 1.0 if (b_xmin <= 0.0 and b_xmax >= 1.0) else np.minimum(1.0, np.minimum(np.arange(cw), np.arange(cw)[::-1]) / fpx)[None, :]
+                    wy_top = np.minimum(1.0, np.arange(ch) / fpx)[:, None]
+                    wy_bot = 1.0 if b_ymin <= 0.0 else np.minimum(1.0, np.arange(ch)[::-1] / fpx)[:, None]
+                    w_mask = np.clip(wx * wy_top * wy_bot, 0.0, 1.0).astype(np.float32)[..., None]
+                frame = bg_plate.copy()
+                xe, ye = min(W, x0 + cw), min(H, y0 + ch)
+                bw_c, bh_c = xe - x0, ye - y0
+                wm = np.broadcast_to(w_mask, (ch, cw, 1))[:bh_c, :bw_c]
+                frame[y0:ye, x0:xe] = np.clip(cr[:bh_c, :bw_c] * wm + frame[y0:ye, x0:xe] * (1.0 - wm), 0, 255).astype(np.uint8)
+                enc.stdin.write(frame.tobytes())
+        finally:
+            enc.stdin.close()
+            if enc.wait() != 0:
+                raise RuntimeError("ffmpeg hero clip encode failed")
         return {"video": str(mp4), "sha256": _sha256(mp4), **hmeta}
 
 
