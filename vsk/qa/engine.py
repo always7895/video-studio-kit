@@ -123,14 +123,15 @@ def detect_cuts(diffs: Sequence[float], ratio: float = 6.0, floor: float = 12.0)
         med = max(float(np.median(base_win)) if base_win.size else 0.0, 1e-6)
         side_meds = [float(np.median(w)) for w in (left, right) if w.size >= 3]
         side_hi = max(side_meds) if side_meds else med
-        regime_shift, lo_m, hi_m = False, med, med
+        regime_shift, side_shift, lo_m, hi_m = False, False, med, med
         if left.size >= 3 and right.size >= 3:
             lm, rm = float(np.median(left)), float(np.median(right))
             lo_m, hi_m = max(min(lm, rm), 1e-6), max(lm, rm, 1e-6)
             regime_shift = hi_m >= 4.0 * lo_m
+            side_shift = hi_m >= 1.45 * lo_m
         v = float(d[i])
         local_peak = v >= float(np.max(d[max(0, i - 2) : min(n, i + 3)]))
-        if v > floor and v > 1.5 * side_hi and local_peak and (v > ratio * med or (regime_shift and v > 2.0 * hi_m and v > ratio * lo_m)):
+        if v > floor and v > 1.5 * side_hi and local_peak and (v > ratio * med or (regime_shift and v > 2.0 * hi_m and v > ratio * lo_m) or (side_shift and v > 2.5 * floor and v > 3.2 * hi_m and v > 4.5 * lo_m)):
             scores[i] = v
         elif i >= 1 and i + 2 < n:
             c3 = float(np.mean(d[i - 1 : i + 2]))

@@ -49,14 +49,21 @@ def check_pack_measured_shift(frames_bgr: Sequence[np.ndarray], box: Sequence[in
     x0, y0, x1, y1 = max(0, x), max(0, y), min(fw, x + w), min(fh, y + h)
     hann = cv2.createHanningWindow((max(2, x1 - x0), max(2, y1 - y0)), cv2.CV_32F)
     shifts: list[float] = []
+    g_prev = cv2.cvtColor(frames_bgr[0][y0:y1, x0:x1], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    g0m = g_prev - float(g_prev.mean())
+    (sx0, sy0), _ = (cv2.phaseCorrelate(g0m, g0m, hann) if g0m.max() > g0m.min() else ((0.0, 0.0), 1.0))
     for i in range(1, len(frames_bgr)):
-        g0 = cv2.cvtColor(frames_bgr[i - 1][y0:y1, x0:x1], cv2.COLOR_BGR2GRAY).astype(np.float32)
+        g0 = g_prev
         g1 = cv2.cvtColor(frames_bgr[i][y0:y1, x0:x1], cv2.COLOR_BGR2GRAY).astype(np.float32)
+        g_prev = g1
         if np.allclose(g0, g1, atol=1e-4):
             shifts.append(0.0)
             continue
-        (dx, dy), _ = cv2.phaseCorrelate(g0 - float(g0.mean()), g1 - float(g1.mean()), hann)
-        shifts.append(round(float(math.hypot(dx, dy)), 4))
+        g0_c = g0 - float(g0.mean())
+        g1_c = g1 - float(g1.mean())
+        (sx_i, sy_i), _ = (cv2.phaseCorrelate(g0_c, g0_c, hann) if i > 1 else ((sx0, sy0), 1.0))
+        (dx, dy), _ = cv2.phaseCorrelate(g0_c, g1_c, hann)
+        shifts.append(round(float(math.hypot(dx - sx_i, dy - sy_i)), 4))
     mx = max(shifts, default=0.0)
     return {"invariant": "INV-02", "ok": mx <= max_shift_px, "max_shift_px": mx, "threshold_px": max_shift_px, "shifts": shifts[:16]}
 
@@ -437,7 +444,15 @@ def verify_all_invariants(
     f0 = round(float(np.mean(diffs[: min(6, len(diffs))])), 3) if diffs else 0.0
     end_n = round(float(man["endcard"]["dur"]) * fps) if isinstance(man.get("endcard"), dict) else 0
     freezes_body = freeze_runs(diffs[: max(0, len(diffs) - end_n - 2)])
-    jumps = in_shot_jumps(diffs, cuts=cuts)
+    planned_bounds: list[int] = []
+    tb = 0.0
+    for sb_s in list(man.get("shots", [])):
+        tb += float(sb_s.get("dur", 0.0))
+        if tb * fps >= 2.0:
+            planned_bounds.append(max(0, round(tb * fps) - 1))
+    if not isinstance(man.get("endcard"), dict) and planned_bounds:
+        planned_bounds = planned_bounds[:-1]
+    jumps = in_shot_jumps(diffs, cuts=sorted(set(cuts) | set(planned_bounds)))
     min_cuts = 7 if float(man.get("duration", 30.0)) >= 24.0 else max(2, len(man.get("shots", [])) - 1)
     results["INV-08"] = bool(f0 >= 1.2 and len(cuts) >= min_cuts and not freezes_body and not jumps)
     results["INV-08_detail"] = {"frame0_motion": f0, "cuts_detected": len(cuts), "freezes_body": freezes_body, "jumps": jumps}

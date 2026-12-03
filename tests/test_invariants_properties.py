@@ -90,6 +90,12 @@ class InvariantPropertyProofTests(unittest.TestCase):
                 slid.append(relight_pack_3d(bg, p2, bg_ref_bgr=bg))
             res_bad = check_pack_measured_shift(slid, (box[0], box[1] - 18, box[2], box[3] + 20), max_shift_px=0.30)
             self.assertFalse(res_bad["ok"], f"Slide counterexample escaped: {res_bad}")
+        # OpenCV even-parity ROI (400x614) with 0.03-luma H264 jitter must measure <= 0.05px after self-bias removal
+        rng_np = np.random.default_rng(4242)
+        ev_f0 = rng_np.integers(40, 210, (660, 440, 3), dtype=np.uint8)
+        ev_f1 = np.clip(ev_f0.astype(np.int16) + rng_np.integers(-1, 2, (660, 440, 3)), 0, 255).astype(np.uint8)
+        res_ev = check_pack_measured_shift([ev_f0, ev_f1], (10, 10, 400, 614), max_shift_px=0.30)
+        self.assertTrue(res_ev["ok"] and res_ev["max_shift_px"] <= 0.05, f"Even-parity phaseCorrelate self-bias: {res_ev}")
 
     def test_inv03_ring_halo_detector_rejects_bright_12px_fringe(self):
         bg = np.full((320, 240, 3), 38, dtype=np.uint8)
@@ -213,6 +219,11 @@ class InvariantPropertyProofTests(unittest.TestCase):
         self.assertEqual(detect_cuts(fast_calm), [20])
         self.assertEqual(in_shot_jumps(fast_calm, cuts=detect_cuts(fast_calm)), [])
         self.assertEqual(detect_cuts([14.0] * 20 + [26.0] + [14.0] * 20), [])
+        # Cross-shot cut between dynamically paced clips (IN3 boundary) vs intra-shot jump preservation
+        dyn_cut = [9.0] * 18 + [58.37] + [16.36] * 18
+        self.assertEqual(detect_cuts(dyn_cut), [18])
+        self.assertEqual(detect_cuts([14.0] * 18 + [65.0] + [14.0] * 18), [])
+        self.assertEqual(in_shot_jumps([14.0] * 18 + [65.0] + [14.0] * 18, cuts=detect_cuts([14.0] * 18 + [65.0] + [14.0] * 18)), [18])
 
     def test_inv10_privacy_inv11_nfkc_and_inv12_drama_continuity(self):
         self.assertEqual(nfkc_normalize("　減\u200b　肥　＄１９９ "), "減肥$199")
