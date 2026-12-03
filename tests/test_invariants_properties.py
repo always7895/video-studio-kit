@@ -189,6 +189,14 @@ class InvariantPropertyProofTests(unittest.TestCase):
         self.assertTrue(is_half_rate([0.1, 14.0] * 10))
         self.assertEqual(freeze_runs([6.0, 0.05, 0.02, 0.01, 6.0]), [(1, 4)])
         self.assertEqual(in_shot_jumps([1.0] * 8 + [35.0] + [1.0] * 8, cuts=[]), [8])
+        # Calm-to-fast / fast-to-calm shot cuts must detect cleanly without false in_shot_jumps
+        calm_fast = [0.5] * 20 + [43.1] + [14.2] * 20
+        fast_calm = [14.2] * 20 + [43.1] + [0.5] * 20
+        self.assertEqual(detect_cuts(calm_fast), [20])
+        self.assertEqual(in_shot_jumps(calm_fast, cuts=detect_cuts(calm_fast)), [])
+        self.assertEqual(detect_cuts(fast_calm), [20])
+        self.assertEqual(in_shot_jumps(fast_calm, cuts=detect_cuts(fast_calm)), [])
+        self.assertEqual(detect_cuts([14.0] * 20 + [26.0] + [14.0] * 20), [])
 
     def test_inv10_privacy_inv11_nfkc_and_inv12_drama_continuity(self):
         self.assertEqual(nfkc_normalize("　減\u200b　肥　＄１９９ "), "減肥$199")
