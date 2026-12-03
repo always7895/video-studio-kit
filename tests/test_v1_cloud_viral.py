@@ -5,7 +5,7 @@ from unittest.mock import patch
 import cv2, numpy as np
 from vsk.cloud import GPUS, build_race_bundle, detect_gpu_tier
 from vsk.core import ConfigError
-from vsk.post.engine import apply_reveal, detect_beats, grounded_pack_composite, plan_timeline, render_kinetic_text
+from vsk.post.engine import _fit, _mix, apply_reveal, detect_beats, grounded_pack_composite, pack_layers, plan_timeline, render_kinetic_text
 from vsk.qa.engine import viral_audit
 from vsk.race_worker import claim_lock, run_graph
 
@@ -58,8 +58,28 @@ class ViralPostAndQATests(unittest.TestCase):
         pack[10:90, 10:70] = (40, 180, 90, 255)
         out = grounded_pack_composite(bg, pack, (150, 200, 80, 100))
         self.assertLess(int(out[305, 190].mean()), 200)  # cast shadow darkens floor below pack
+        # Dark background + white contaminated semi-transparent rim must not produce white halo
+        dark = np.full((400, 400, 3), 18, dtype=np.uint8)
+        halo_pack = np.zeros((100, 80, 4), dtype=np.uint8)
+        halo_pack[10:90, 10:70] = (20, 40, 120, 255)
+        halo_pack[9, 10:70] = (255, 255, 255, 140)
+        layers = pack_layers(dark, halo_pack, (150, 200, 80, 100))
+        self.assertLess(int(layers["rgb"][9, 40].max()), 150)  # rim decontaminated from white
+        self.assertIsNotNone(layers["refl"])  # subtle tabletop reflection generated
         with self.assertRaises(ValueError):
             grounded_pack_composite(bg, pack, (10, 10, 81, 101))  # scale > 1.0 refused
+
+    def test_zoom_end_crop_x_and_mix_fades(self):
+        fr = np.zeros((1920, 1080, 3), dtype=np.uint8)
+        fr[:, :30] = (0, 0, 255)  # left edge marker
+        panned = _fit(fr, zoom=1.1, crop_x=1.0)
+        self.assertEqual(int(panned[:, :10, 2].max()), 0)  # right-biased crop excludes left edge marker
+        with tempfile.TemporaryDirectory() as d:
+            w = Path(d) / "a.wav"; w.write_bytes(b"0")
+            args, flt = _mix({"bgm": "a.wav", "bgm_in": 10.0, "bgm_dur": 30.0, "foley": [{"path": "a.wav", "at": 1.0, "dur": 1.0}]}, Path(d), 1)
+            self.assertEqual(len(args), 4)
+            self.assertIn("afade=t=out:st=29.15:d=0.85", flt)
+            self.assertIn("highpass=f=45", flt)
 
     def test_render_kinetic_text_and_timeline_guards(self):
         img = np.zeros((640, 360, 3), dtype=np.uint8)

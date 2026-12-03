@@ -9,8 +9,8 @@ MIN_SPEED, MAX_ZOOM, LUFS, TRUE_PEAK = 0.8, 1.2, -14.0, -1.5
 
 safe_box = lambda w=W, h=H: (int(w * SAFE["side"]), int(h * SAFE["top"]), int(w * (1 - SAFE["side"])), int(h * (1 - SAFE["bottom"])))
 
-def pack_layers(shape, pack_bgra, box, shadow_alpha: float = 0.45, key_dir=(0.4, -0.6)) -> dict:
-    """Grounded native-pixel placement (scale <= 1.0, 0.00 px jitter) + rim light + dual-layer AO and cast shadow."""
+def pack_layers(bg_or_shape, pack_bgra, box, shadow_alpha: float = 0.58, key_dir=(0.4, -0.6), reflect_alpha: float = 0.14) -> dict:
+    """Grounded native-pixel placement (scale <= 1.0, 0.00 px jitter) with rim decontamination, scene match, 3-tier shadow & reflection."""
     import cv2, numpy as np
     x, y, w, h = (int(round(v)) for v in box)
     if pack_bgra is None: raise FileNotFoundError("pack image not readable")
@@ -19,28 +19,94 @@ def pack_layers(shape, pack_bgra, box, shadow_alpha: float = 0.45, key_dir=(0.4,
     scale = max(w / pack_bgra.shape[1], h / pack_bgra.shape[0])
     if scale > 1.0 + 1e-9: raise ValueError(f"native pixel rule: pack would be upscaled x{scale:.3f} (max 1.0)")
     if scale < 1.0: pack_bgra = cv2.resize(pack_bgra, (max(1, round(pack_bgra.shape[1]*scale)), max(1, round(pack_bgra.shape[0]*scale))), interpolation=cv2.INTER_AREA)
-    (ph, pw), (fh, fw) = pack_bgra.shape[:2], shape[:2]
+    has_bg = isinstance(bg_or_shape, np.ndarray) and bg_or_shape.ndim == 3
+    (ph, pw), (fh, fw) = pack_bgra.shape[:2], (bg_or_shape.shape[:2] if has_bg else bg_or_shape[:2])
     if x < 0 or y < 0 or x + pw > fw or y + ph > fh: raise ValueError("pack box must lie fully inside the frame")
+
     a = pack_bgra[..., 3].astype(np.float32) / 255.0
+    rgb = pack_bgra[..., :3].astype(np.float32)
+    # Decontaminate outer semi-transparent rim RGB from opaque core so bright scanner backdrops never halo on dark stone
+    core = cv2.erode((a >= 0.98).astype(np.uint8), np.ones((3, 3), np.uint8), iterations=1).astype(bool)
+    if not core.any(): core = a >= 0.95
+    if core.any():
+        decon, valid = rgb.copy(), core.copy()
+        for _ in range(4):
+            need = (~valid) & (a > 0.0)
+            if not need.any(): break
+            vf = valid.astype(np.float32)
+            den = cv2.boxFilter(vf, -1, (3, 3), normalize=False)
+            upd = need & (den > 0.01)
+            if not upd.any(): break
+            num = cv2.boxFilter(decon * vf[..., None], -1, (3, 3), normalize=False)
+            decon[upd], valid[upd] = num[upd] / den[upd, None], True
+        rim_px = (a > 0.0) & (~core)
+        rgb[rim_px] = decon[rim_px]
+
     kx, ky = np.asarray(key_dir, np.float32) / (float(np.hypot(*key_dir)) or 1.0)
-    rim = cv2.GaussianBlur(np.clip(-(cv2.Sobel(a, cv2.CV_32F, 1, 0, ksize=3)*kx + cv2.Sobel(a, cv2.CV_32F, 0, 1, ksize=3)*ky), -1, 1), (0, 0), 1.5) * a
-    rgb = np.clip(pack_bgra[..., :3].astype(np.float32) * (1 + 0.22 * rim[..., None]), 0, 255)
-    ao, ground = np.zeros((fh, fw), np.float32), min(y + ph, fh - 1)
-    cv2.ellipse(ao, (x + pw // 2, ground), (max(1, int(pw * 0.52)), max(2, int(ph * 0.052))), 0, 0, 360, 1.0, -1)
-    ao = cv2.GaussianBlur(ao, (0, 0), max(2.0, ph * 0.025), borderType=cv2.BORDER_CONSTANT)
-    flat = np.ascontiguousarray(cv2.resize(a, (pw, max(1, int(ph * 0.28))), interpolation=cv2.INTER_AREA)[::-1])
-    cast = cv2.GaussianBlur(cv2.warpAffine(flat, np.float32([[1, float(-kx / max(abs(ky), 0.2)), x], [0, 1, ground]]), (fw, fh)), (0, 0), max(2.0, ph * 0.035), borderType=cv2.BORDER_CONSTANT) * 0.85
+    ux = np.linspace(-1.0, 1.0, pw, dtype=np.float32)[None, :]
+    uy = np.linspace(-1.0, 1.0, ph, dtype=np.float32)[:, None]
+    uv = np.linspace(0.0, 1.0, ph, dtype=np.float32)[:, None]
+    dir_shade = np.clip(0.955 + 0.065 * (ux * kx + uy * ky), 0.87, 1.02) * np.where(uv > 0.90, 1.0 - 0.14 * (uv - 0.90) / 0.10, 1.0)
+    rgb = np.clip(rgb * dir_shade[..., None], 0, 255)
+
+    bg_luma, refl = 0.25, None
+    if has_bg:
+        pad = max(24, int(min(pw, ph) * 0.12))
+        patch = bg_or_shape[max(0, y - pad):min(fh, y + ph + pad), max(0, x - pad):min(fw, x + pw + pad)].astype(np.float32)
+        bg_luma = float(patch.mean()) / 255.0
+        bg_tint = patch.mean(axis=(0, 1))
+        exp_s = float(np.clip(0.90 + 0.09 * bg_luma, 0.90, 0.99))
+        rgb = rgb * exp_s + (bg_tint[None, None, :] - rgb) * (0.07 * (a[..., None] > 0.05))
+        bg_blur = cv2.GaussianBlur(bg_or_shape[y:y+ph, x:x+pw].astype(np.float32), (0, 0), 4.0)
+        wrap_ring = np.clip(a - cv2.erode(a, np.ones((3, 3), np.uint8), iterations=2), 0.0, 1.0) * a * 0.15
+        rgb = rgb * (1.0 - wrap_ring[..., None]) + bg_blur * wrap_ring[..., None]
+        bg_crop = bg_or_shape[y:y+ph, x:x+pw].astype(np.float32)
+        g_std = float(np.clip((bg_crop - cv2.GaussianBlur(bg_crop, (0, 0), 1.2)).std(), 1.2, 3.2))
+        rgb = rgb + np.random.default_rng(pw * 1009 + ph).normal(0.0, g_std * 0.8, (ph, pw, 1)).astype(np.float32) * (a[..., None] > 0.05)
+
+    # Tier 1-2: exact bottom-contour contact AO + directional cast shadow & behind-pack soft drop
+    col_ok = (a > 0.25).any(axis=0)
+    y_bot = np.where(col_ok, ph - 1 - np.argmax((a > 0.25)[::-1], axis=0), ph - 1)
+    ao = np.zeros((fh, fw), np.float32)
+    for c in np.flatnonzero(col_ok): ao[min(fh - 1, y + int(y_bot[c])), x + int(c)] = 1.0
+    ao_core = cv2.GaussianBlur(ao, (0, 0), 3.0, borderType=cv2.BORDER_CONSTANT)
+    ao_soft = cv2.GaussianBlur(ao, (0, 0), max(6.0, ph * 0.032), borderType=cv2.BORDER_CONSTANT)
+    ao_mix = np.clip(np.maximum(ao_core / max(1e-4, float(ao_core.max())) * 0.92, ao_soft / max(1e-4, float(ao_soft.max())) * 0.56), 0.0, 1.0)
+    ground = min(fh - 1, y + int(np.median(y_bot[col_ok])) if col_ok.any() else y + ph - 1)
+    flat = np.ascontiguousarray(cv2.resize(a, (pw, max(1, int(ph * 0.30))), interpolation=cv2.INTER_AREA)[::-1])
+    cast = cv2.GaussianBlur(cv2.warpAffine(flat, np.float32([[1, float(-kx / max(abs(ky), 0.25)), x], [0, 1, ground]]), (fw, fh)), (0, 0), max(4.0, ph * 0.038), borderType=cv2.BORDER_CONSTANT) * 0.78
     dx, dy_s = int(round(-kx * pw * 0.07)), int(round(max(4, -ky * ph * 0.035)))
-    drop = cv2.GaussianBlur(cv2.warpAffine(a, np.float32([[1, 0, x + dx], [0, 1, y + dy_s]]), (fw, fh)), (0, 0), max(2.0, ph * 0.032), borderType=cv2.BORDER_CONSTANT) * 0.60
-    darken = 1.0 - shadow_alpha * np.clip(np.maximum.reduce([ao, cast, drop]), 0.0, 1.0)
+    drop = cv2.GaussianBlur(cv2.warpAffine(a, np.float32([[1, 0, x + dx], [0, 1, y + dy_s]]), (fw, fh)), (0, 0), max(3.5, ph * 0.032), borderType=cv2.BORDER_CONSTANT) * 0.50
+    darken = 1.0 - shadow_alpha * np.clip(np.maximum.reduce([ao_mix, cast, drop]), 0.0, 1.0)
     ys, xs = np.nonzero(darken < 0.999)
     region = (int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1) if ys.size else (0, 0, 0, 0)
-    return {"darken": darken, "region": region, "rgb": rgb, "alpha": a[..., None], "x": x, "y": y, "box": [x, y, pw, ph], "scale": round(scale, 6), "jitter_px": 0.0}
 
-def apply_layers(frame_bgr, layers: dict, opacity: float = 1.0, dy: int = 0):
+    # Tier 3: subtle tabletop reflection hugging real curved bottom seam
+    rh = max(0, min(int(ph * 0.24), fh - (y + int(y_bot.min()) + 1))) if has_bg and col_ok.any() else 0
+    if rh >= 6 and reflect_alpha > 0:
+        eff_r = float(reflect_alpha) * float(np.clip(1.15 - bg_luma, 0.28, 1.0))
+        ry0 = y + int(y_bot.min()) + 1; ry1 = min(fh, y + int(y_bot.max()) + 1 + rh)
+        r_rgb, r_a = np.zeros((ry1 - ry0, pw, 3), np.float32), np.zeros((ry1 - ry0, pw), np.float32)
+        cs = np.flatnonzero(col_ok)
+        for d in range(rh):
+            sr = np.clip(y_bot[cs] - d, 0, ph - 1); dr = y + y_bot[cs] + 1 + d - ry0
+            ok = dr < (ry1 - ry0)
+            fade = ((1.0 - d / rh) ** 1.6) * eff_r
+            r_rgb[dr[ok], cs[ok]], r_a[dr[ok], cs[ok]] = rgb[sr[ok], cs[ok]], a[sr[ok], cs[ok]] * fade
+        refl = {"y0": ry0, "y1": ry1, "x0": x, "x1": x + pw, "rgb": cv2.GaussianBlur(r_rgb, (0, 0), 3.6), "alpha": cv2.GaussianBlur(r_a, (0, 0), 3.2)[..., None]}
+    else: refl = None
+    return {"darken": darken, "region": region, "rgb": np.clip(rgb, 0, 255), "alpha": a[..., None], "refl": refl, "x": x, "y": y, "box": [x, y, pw, ph], "scale": round(scale, 6), "jitter_px": 0.0}
+
+def apply_layers(frame_bgr, layers: dict, opacity: float = 1.0, dy: int = 0, shadow_op: float | None = None):
     import numpy as np
     out, (y0, y1, x0, x1), op = frame_bgr.copy(), layers["region"], max(0.0, min(1.0, float(opacity)))
-    if y1 > y0 and x1 > x0: out[y0:y1, x0:x1] = (out[y0:y1, x0:x1] * (1.0 - op * (1.0 - layers["darken"][y0:y1, x0:x1, None]))).astype(np.uint8)
+    sop = op if shadow_op is None else max(0.0, min(1.0, float(shadow_op)))
+    if y1 > y0 and x1 > x0 and sop > 0:
+        out[y0:y1, x0:x1] = (out[y0:y1, x0:x1] * (1.0 - sop * (1.0 - layers["darken"][y0:y1, x0:x1, None]))).astype(np.uint8)
+    if (rf := layers.get("refl")) and sop > 0:
+        ry0, ry1, rx0, rx1 = rf["y0"], rf["y1"], rf["x0"], rf["x1"]
+        ra = rf["alpha"] * sop
+        out[ry0:ry1, rx0:rx1] = np.clip(rf["rgb"] * ra + out[ry0:ry1, rx0:rx1] * (1.0 - ra), 0, 255).astype(np.uint8)
     (ph, pw), x, ty = layers["alpha"].shape[:2], layers["x"], layers["y"] + int(dy)
     yt, yb = max(0, ty), min(out.shape[0], ty + ph)
     if yt < yb and op > 0:
@@ -48,7 +114,7 @@ def apply_layers(frame_bgr, layers: dict, opacity: float = 1.0, dy: int = 0):
         out[yt:yb, x:x+pw] = np.clip(layers["rgb"][sy:ey] * a + out[yt:yb, x:x+pw] * (1 - a), 0, 255).astype(np.uint8)
     return out
 
-grounded_pack_composite = lambda frame_bgr, pack_bgra, box, shadow_alpha=0.45, key_dir=(0.4, -0.6): apply_layers(frame_bgr, pack_layers(frame_bgr.shape, pack_bgra, box, shadow_alpha, key_dir))
+grounded_pack_composite = lambda frame_bgr, pack_bgra, box, shadow_alpha=0.58, key_dir=(0.4, -0.6), reflect_alpha=0.14: apply_layers(frame_bgr, pack_layers(frame_bgr, pack_bgra, box, shadow_alpha, key_dir, reflect_alpha))
 
 def _font(path: str | None, size: int):
     from PIL import ImageFont
@@ -124,7 +190,7 @@ def plan_timeline(manifest: dict, beats: list[float] | None = None) -> list[dict
     if end_n > ENDCARD_MAX: raise ValueError("endcard must be <= 2.5 s (60 frames)")
     bounds = [0]
     for shot in shots:
-        if float(shot.get("speed", 1.0)) < MIN_SPEED or not 1.0 <= float(shot.get("zoom", 1.0)) <= MAX_ZOOM:
+        if float(shot.get("speed", 1.0)) < MIN_SPEED or not 1.0 <= float(shot.get("zoom", 1.0)) <= MAX_ZOOM or not 1.0 <= float(shot.get("zoom_end", shot.get("zoom", 1.0))) <= MAX_ZOOM:
             raise ValueError(f"shot {shot.get('src')}: speed must be >= {MIN_SPEED}x and zoom within 1.0-{MAX_ZOOM}x")
         bounds.append(bounds[-1] + round(float(shot["dur"]) * FPS))
     if abs(bounds[-1] + end_n - TOTAL) > 1: raise ValueError(f"shots + endcard must total {DURATION}s ({TOTAL}f), got {bounds[-1]+end_n}")
@@ -134,10 +200,12 @@ def plan_timeline(manifest: dict, beats: list[float] | None = None) -> list[dict
         if near is not None and abs(near - bounds[i]) <= 6 and bounds[i-1] + MIN_SHOT <= near <= bounds[i+1] - MIN_SHOT: bounds[i] = near
     return [{**s, "start": a, "end": b} for s, a, b in zip(shots, bounds, bounds[1:])] + ([{**end, "endcard": True, "start": TOTAL-end_n, "end": TOTAL}] if end else [])
 
-def _fit(frame, zoom: float = 1.0):
+def _fit(frame, zoom: float = 1.0, crop_x: float = 0.0, crop_y: float = 0.0):
     import cv2
     h, w = frame.shape[:2]; s = max(W / w, H / h) * zoom; cw, ch = W / s, H / s
-    return cv2.resize(frame[int((h-ch)/2):int((h+ch)/2), int((w-cw)/2):int((w+cw)/2)], (W, H), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LANCZOS4)
+    cx = min(max(0, int(round((w - cw) * 0.5 * (1.0 + max(-1.0, min(1.0, float(crop_x))))))), max(0, w - int(cw)))
+    cy = min(max(0, int(round((h - ch) * 0.5 * (1.0 + max(-1.0, min(1.0, float(crop_y))))))), max(0, h - int(ch)))
+    return cv2.resize(frame[cy:cy + int(ch), cx:cx + int(cw)], (W, H), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LANCZOS4)
 
 def _under(base: Path, rel: str) -> Path:
     root = base.resolve()
@@ -163,17 +231,21 @@ def _segment_frames(seg: dict, base: Path):
                 ok, frame = cap.read()
                 if not ok: raise ValueError(f"{seg['src']}: source shorter than its shot")
                 pos += 1
-            z_base = float(seg.get("zoom", 1.0))
-            z = z_base + 0.035 * max(0.0, 1.0 - k / 6.0) ** 2 if z_base > 1.0 else z_base
-            yield _fit(frame, z)
+            z_base, z_end = float(seg.get("zoom", 1.0)), float(seg.get("zoom_end", seg.get("zoom", 1.0)))
+            z = z_base + (z_end - z_base) * (k / max(1, n - 1)) if abs(z_end - z_base) > 1e-4 else (z_base + 0.03 * max(0.0, 1.0 - k / 6.0) ** 2 if z_base > 1.0 else z_base)
+            yield _fit(frame, z, float(seg.get("crop_x", 0.0)), float(seg.get("crop_y", 0.0)))
     finally: cap.release()
 
 def _mix(audio: dict, base: Path, offset: int) -> tuple[list[str], str] | None:
-    tracks = ([{"path": audio["bgm"], "at": 0.0, "gain_db": audio.get("bgm_gain_db", 0.0), **({"in": audio["bgm_in"], "dur": audio.get("bgm_dur", DURATION)} if "bgm_in" in audio else {})}] if audio.get("bgm") else [])
+    tracks = ([{"path": audio["bgm"], "at": 0.0, "gain_db": audio.get("bgm_gain_db", 0.0), "_bgm": True, **({"in": audio["bgm_in"], "dur": audio.get("bgm_dur", DURATION)} if "bgm_in" in audio else {})}] if audio.get("bgm") else [])
     tracks += [f if isinstance(f, dict) else {"path": f, "at": 0.0} for f in audio.get("foley", [])]
     if not tracks: return None
-    parts = [f"[{offset+i}:a]" + (f"atrim={t.get('in',0.0)}:{t.get('in',0.0)+t.get('dur',DURATION)},asetpts=PTS-STARTPTS," if "dur" in t or "in" in t else "")
-             + f"adelay={int(t.get('at',0)*1000)}:all=1,volume={t.get('gain_db',0.0)}dB[a{i}]" for i, t in enumerate(tracks)]
+    parts = []
+    for i, t in enumerate(tracks):
+        dur = float(t.get("dur", DURATION))
+        trim = f"atrim={t.get('in',0.0)}:{t.get('in',0.0)+dur},asetpts=PTS-STARTPTS," if "dur" in t or "in" in t else ""
+        fade = "afade=t=in:st=0:d=0.10,afade=t=out:st=29.15:d=0.85," if t.get("_bgm") else f"highpass=f=45,afade=t=in:st=0:d={min(0.05,dur*0.2):.3f},afade=t=out:st={max(0.0,dur-min(0.07,dur*0.25)):.3f}:d={min(0.07,dur*0.25):.3f},"
+        parts.append(f"[{offset+i}:a]{trim}{fade}adelay={int(t.get('at',0)*1000)}:all=1,volume={t.get('gain_db',0.0)}dB[a{i}]")
     amix = "".join(f"[a{i}]" for i in range(len(tracks))) + f"amix=inputs={len(tracks)}:normalize=0:duration=longest"
     return [arg for t in tracks for arg in ("-i", str(_under(base, t["path"])))], ";".join(parts) + f";{amix},apad,atrim=0:{DURATION},alimiter=limit=0.50:attack=2:release=40:level=false"
 
@@ -192,14 +264,15 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
         for seg in plan:
             pack, layers = seg.get("pack"), None
             if pack:
-                layers = pack_layers((H, W), _imread(_under(base, pack["path"]), -1), pack["box"], pack.get("shadow_alpha", 0.45), tuple(pack.get("key_dir", (0.4, -0.6))))
+                bg_ref = _fit(_imread(_under(base, seg["image"]))) if seg.get("endcard") and seg.get("image") else (H, W)
+                layers = pack_layers(bg_ref, _imread(_under(base, pack["path"]), -1), pack["box"], pack.get("shadow_alpha", 0.58), tuple(pack.get("key_dir", (0.4, -0.6))), float(pack.get("reflect_alpha", 0.14)))
                 placements.append({k: layers[k] for k in ("box", "scale", "jitter_px")} | {"path": pack["path"], "frame": (seg["start"]+seg["end"])//2, "frames": [seg["start"], seg["end"]]})
             texts = seg.get("text") or []
             rev, rev_s = seg.get("reveal"), min(float(seg.get("reveal_s", 0.45)), max(0.1, (seg["end"] - seg["start"]) / FPS))
             for k, frame in enumerate(_segment_frames(seg, base)):
                 if rev and (k / FPS) < rev_s: frame = apply_reveal(frame, (k + 0.5) / (rev_s * FPS), rev)
-                p = min(1.0, (k + 1) / 7.0)
-                frame = apply_layers(frame, layers, p, -int(round(22 * (1.0 - p) ** 2))) if layers else frame
+                p = min(1.0, (k + 1) / 12.0); e = 1.0 - (1.0 - p) ** 3
+                frame = apply_layers(frame, layers, min(1.0, p * 2.2), -int(round(20 * (1.0 - e))), e ** 1.4) if layers else frame
                 for t in texts if isinstance(texts, list) else [texts]:
                     frame = render_kinetic_text(frame, t["text"], k / FPS - float(t.get("at", 0.0)), kind=t.get("kind", "pop"), font_path=manifest.get("font"), size=t.get("size", 88), anchor=t.get("anchor", 0.28))
                 enc.stdin.write(frame.tobytes())
