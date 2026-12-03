@@ -140,10 +140,18 @@ def generate_storyboard(brief: dict, *, blueprint: dict | None = None, mode: str
     return {"storyboard": sb, "manifest": manifest}
 
 def _default_tts(text: str, voice: str, rate: str, mp3_path: Path) -> None:
-    import asyncio, edge_tts
-    async def _run():
-        await edge_tts.Communicate(text, voice, rate=rate).save(str(mp3_path))
-    asyncio.run(_run())
+    import asyncio, edge_tts, time
+    async def _run(v: str):
+        kw = {"rate": rate} if rate and rate != "+0%" else {}
+        await edge_tts.Communicate(text, v, **kw).save(str(mp3_path))
+    last_err = None
+    for idx, cand in enumerate((voice, voice, DEFAULT_VOICES[0])):
+        try:
+            asyncio.run(_run(cand)); return
+        except Exception as exc:
+            last_err = exc
+            time.sleep(0.6 * (idx + 1))
+    raise last_err
 
 def synthesize_dialogue(
     storyboard_path: str | Path,
