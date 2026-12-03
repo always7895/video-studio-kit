@@ -216,7 +216,8 @@ def viral_audit(video_path, manifest_path=None, out_dir=None, *, ffmpeg: str | N
         "shot_count": expected is not None and expected != len(bounds) - 1, "reused_segments": bool(reused), "static_frame0": f0_m < 0.5, "static_tail": st_s > s["static_tail_max_s"],
         "pack_scale": any((p.get("scale") or 0) > s["pack_scale_max"] for p in places), "pack_jitter": any(p.get("jitter_px", 0.0) > s["pack_jitter_max_px"] for p in places),
         "loudness": audio.get("integrated_lufs") is not None and abs(audio["integrated_lufs"] - s["lufs"]) > 1.0,
-        "true_peak": audio.get("true_peak_dbtp") is not None and audio["true_peak_dbtp"] > s["true_peak_max_db"], "no_audio": audio.get("has_audio") is False, "synthetic_audio": bool(audio.get("synthetic_suspect"))}.items() if bad]
+        "true_peak": audio.get("true_peak_dbtp") is not None and audio["true_peak_dbtp"] > s["true_peak_max_db"],
+        "no_audio": audio.get("has_audio") is False or bool(audio.get("silent") or audio.get("skipped")), "synthetic_audio": bool(audio.get("synthetic_suspect"))}.items() if bad]
     report = {"video": video.name, "width": width, "height": height, "fps": round(fps, 3), "frames": len(grays), "duration_s": dur_s, "cuts": cuts,
               "shots_detected": len(bounds) - 1, "shots_expected": expected, "reused_segments": reused, "frame0_motion": f0_m, "static_tail_s": st_s,
               "packs": places, "audio": audio, "flags": flags, "artifacts": [], "disposition": "HOLD", "note": "advisory screen; human sign-off required"}

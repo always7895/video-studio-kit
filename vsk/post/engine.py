@@ -27,11 +27,11 @@ def pack_layers(shape, pack_bgra, box, shadow_alpha: float = 0.45, key_dir=(0.4,
     rgb = np.clip(pack_bgra[..., :3].astype(np.float32) * (1 + 0.22 * rim[..., None]), 0, 255)
     ao, ground = np.zeros((fh, fw), np.float32), min(y + ph, fh - 1)
     cv2.ellipse(ao, (x + pw // 2, ground), (max(1, int(pw * 0.52)), max(2, int(ph * 0.052))), 0, 0, 360, 1.0, -1)
-    ao = cv2.GaussianBlur(ao, (0, 0), max(2.0, ph * 0.025))
+    ao = cv2.GaussianBlur(ao, (0, 0), max(2.0, ph * 0.025), borderType=cv2.BORDER_CONSTANT)
     flat = np.ascontiguousarray(cv2.resize(a, (pw, max(1, int(ph * 0.28))), interpolation=cv2.INTER_AREA)[::-1])
-    cast = cv2.GaussianBlur(cv2.warpAffine(flat, np.float32([[1, float(-kx / max(abs(ky), 0.2)), x], [0, 1, ground]]), (fw, fh)), (0, 0), max(2.0, ph * 0.035)) * 0.85
+    cast = cv2.GaussianBlur(cv2.warpAffine(flat, np.float32([[1, float(-kx / max(abs(ky), 0.2)), x], [0, 1, ground]]), (fw, fh)), (0, 0), max(2.0, ph * 0.035), borderType=cv2.BORDER_CONSTANT) * 0.85
     dx, dy_s = int(round(-kx * pw * 0.07)), int(round(max(4, -ky * ph * 0.035)))
-    drop = cv2.GaussianBlur(cv2.warpAffine(a, np.float32([[1, 0, x + dx], [0, 1, y + dy_s]]), (fw, fh)), (0, 0), max(2.0, ph * 0.032)) * 0.60
+    drop = cv2.GaussianBlur(cv2.warpAffine(a, np.float32([[1, 0, x + dx], [0, 1, y + dy_s]]), (fw, fh)), (0, 0), max(2.0, ph * 0.032), borderType=cv2.BORDER_CONSTANT) * 0.60
     darken = 1.0 - shadow_alpha * np.clip(np.maximum.reduce([ao, cast, drop]), 0.0, 1.0)
     ys, xs = np.nonzero(darken < 0.999)
     region = (int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1) if ys.size else (0, 0, 0, 0)

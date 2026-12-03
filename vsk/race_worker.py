@@ -7,6 +7,7 @@ sh = lambda *cmd, **kw: subprocess.run([str(c) for c in cmd], check=True, **kw)
 
 def pick_tier(gpu_name: str, vram_gb: float, rules: list[dict]) -> str:
     name = gpu_name.upper()
+    if vram_gb <= 0 or "CPU" in name: raise RuntimeError(f"No CUDA GPU detected: {gpu_name}")
     return next((r["tier"] for r in rules if any(k in name for k in r["names"]) or vram_gb >= r["min_vram_gb"]), rules[-1]["tier"])
 
 def gpu_info() -> tuple[str, float]:
@@ -18,8 +19,12 @@ def gpu_info() -> tuple[str, float]:
 def claim_lock(job_dir: Path, info: dict, settle_s: float = 0.0, lease_s: float = 3600.0) -> bool:
     job_dir.mkdir(parents=True, exist_ok=True); token = uuid.uuid4().hex; lock_path = job_dir / f"race.{token}.lock"
     with lock_path.open("x", encoding="utf-8") as fh: json.dump({**info, "token": token, "claimed_at": time.time()}, fh)
-    time.sleep(settle_s); now = time.time()
-    claims = [c for p in job_dir.glob("race*.lock") if p.is_file() for c in [json.loads(p.read_text(encoding="utf-8"))] if now - float(c.get("claimed_at", 0)) < lease_s]
+    time.sleep(settle_s); now = time.time(); claims = []
+    for p in job_dir.glob("race*.lock"):
+        if not p.is_file(): continue
+        try: c = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError): continue
+        if now - float(c.get("claimed_at", 0)) < lease_s: claims.append(c)
     return bool(claims) and min(claims, key=lambda c: (c.get("claimed_at", 0), c.get("token", "")))["token"] == token
 
 def api(route: str, body: dict | None = None, timeout: int = 60) -> dict:
@@ -71,8 +76,8 @@ def fallback_x2(src: Path, out: Path, fps: float = 24.0) -> None:
         pre, src, vf = ["-framerate", f"{fps:g}"], b / "%05d.png", "scale=iw/2:ih/2:flags=lanczos"
     sh("ffmpeg", "-v", "error", "-y", *pre, "-i", src, "-vf", vf, "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", out)
 
-def upscale(src: Path, dst: Path, up: dict, comfy: Path, work: Path) -> None:
-    (tw, th), parts = up["target"], [src]; shutil.rmtree(work, ignore_errors=True); (frames := work / "frames").mkdir(parents=True)
+def upscale(src: Path, dst: Path, up: dict, comfy: Path, work: Path) -> bool:
+    (tw, th), parts, used_fb = up["target"], [src], False; shutil.rmtree(work, ignore_errors=True); (frames := work / "frames").mkdir(parents=True)
     probe = sh("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=height,r_frame_rate", "-of", "csv=p=0", src, capture_output=True, text=True).stdout.strip()
     h_s, fps_s = (probe.split(",", 1) + ["24/1"])[:2] if "," in probe else (probe or "0", "24/1")
     num, den = (float(x) for x in (fps_s.split("/") + ["1"])[:2]); fps = num / den if "/" in fps_s and den else 24.0
@@ -83,11 +88,13 @@ def upscale(src: Path, dst: Path, up: dict, comfy: Path, work: Path) -> None:
             sh("ffmpeg", "-v", "error", "-y", "-framerate", f"{fps:g}", "-start_number", start, "-i", frames / "f_%05d.png", "-frames:v", min(up["chunk_frames"], total - start + 1), "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", cin := comfy / "input" / name)
             graph[up["file"][0]]["inputs"][up["file"][1]], graph[up["prefix"][0]]["inputs"][up["prefix"][1]] = name, f"vsk_race/{name[:-4]}_x2"
             try: parts.append(run_graph(graph, comfy)[0])
-            except Exception as exc: print("RelayVSR fallback:", str(exc)[:240]); fallback_x2(cin, fb := work / f"fb_{i:03d}.mp4", fps); parts.append(fb)
+            except Exception as exc: used_fb = True; print("RelayVSR fallback:", str(exc)[:240]); fallback_x2(cin, fb := work / f"fb_{i:03d}.mp4", fps); parts.append(fb)
             cin.unlink(missing_ok=True)
     (work / "list.txt").write_text("".join(f"file '{str(p).replace(chr(39), chr(39)+chr(92)+chr(39)+chr(39))}'\n" for p in parts), encoding="utf-8")
-    sh("ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", work / "list.txt", "-i", src, "-map", "0:v", "-map", "1:a?", "-vf", f"scale={tw}:{th}:flags=lanczos:force_original_aspect_ratio=increase,crop={tw}:{th}", "-c:v", "libx264", "-crf", "14", "-preset", "slow", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k", dst)
-    shutil.rmtree(work, ignore_errors=True)
+    tmp_out = dst.with_name(dst.stem + ".tmp.mp4")
+    sh("ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", work / "list.txt", "-i", src, "-map", "0:v", "-map", "1:a?", "-vf", f"scale={tw}:{th}:flags=lanczos:force_original_aspect_ratio=increase,crop={tw}:{th}", "-c:v", "libx264", "-crf", "14", "-preset", "slow", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k", tmp_out)
+    if not tmp_out.is_file() or tmp_out.stat().st_size == 0: raise RuntimeError(f"empty upscale output: {tmp_out}")
+    os.replace(tmp_out, dst); shutil.rmtree(work, ignore_errors=True); return used_fb
 
 def main() -> int:
     m = json.loads(Path(__file__).with_name("race_manifest.json").read_text(encoding="utf-8"))
@@ -101,12 +108,12 @@ def main() -> int:
     proc = start_comfy(comfy, plan["comfy_args"])
     try:
         for shot in plan["shots"]:
-            out_mp4 = job / "out" / f"{shot['id']}.mp4"
+            out_mp4, used_fb = job / "out" / f"{shot['id']}.mp4", False
             if not out_mp4.is_file():
                 for img in shot["inputs"]: shutil.copy2(job / "inputs" / img, comfy / "input" / img)
                 (job / "out").mkdir(parents=True, exist_ok=True)
-                upscale(run_graph(shot["graph"], comfy)[0], out_mp4, m["upscale"], comfy, Path(os.environ.get("VSK_WORK_DIR", "/content/vsk_work")) / shot["id"])
-            done.append({"id": shot["id"], "recipe": shot["recipe"], "file": f"out/{shot['id']}.mp4"})
+                used_fb = upscale(run_graph(shot["graph"], comfy)[0], out_mp4, m["upscale"], comfy, Path(os.environ.get("VSK_WORK_DIR", "/content/vsk_work")) / shot["id"])
+            done.append({"id": shot["id"], "recipe": shot["recipe"], "file": f"out/{shot['id']}.mp4", "fallback_used": used_fb})
             (job / "status.json").write_text(json.dumps({"gpu": name, "tier": tier, "done": done}, indent=1))
     finally: proc.terminate()
     (job / "done.json").write_text(json.dumps({"gpu": name, "tier": tier, "shots": done, "disposition": "HOLD"}, indent=1)); return 0
