@@ -788,18 +788,21 @@ def relight_pack_3d(
     ao_comb = np.clip(np.maximum(sa * 0.95, (0.58 * ao_tight + 0.24 * ao_soft) * below_base), 0.0, 0.85)
     out = out * (1.0 - ao_comb[..., None])
 
-    # 2. Specular tabletop reflection suppressed inside 0..12px contact AO crease AND 14px Euclidean perimeter
+    # 2. Specular tabletop reflection suppressed inside 0..20px contact shadow zone AND 14px Euclidean perimeter
     if rf is not None and rf.shape[:2] == (fh, fw):
-        clear_crease = np.clip((np.maximum(0.0, dist_down) - 12.0) / 10.0, 0.0, 1.0)
+        start_px = max(20.0, h * 0.042)
+        clear_crease = np.clip((np.maximum(0.0, dist_down) - start_px) / 10.0, 0.0, 1.0)
         dt_ext = cv2.distanceTransform((pk_full[..., 3] == 0).astype(np.uint8), cv2.DIST_L2, 3)
         clear_ext = np.clip((dt_ext - 14.0) / 8.0, 0.0, 1.0)
         clear_mask = clear_crease * clear_ext
+        foot_roi = frame_bgr[min(fh - 1, y1 - 8) : min(fh, y1 + 32), x0:x1]
+        matte_scale = float(np.clip(float(foot_roi.mean()) / 45.0, 0.25, 1.0)) if foot_roi.size else 1.0
         rl = rf[..., :3].astype(np.float32)
         ra = rf[..., 3].astype(np.float32) / 255.0
         if float((rf[..., 3] > 250).mean()) > 0.5:
-            refl_w = (clear_mask * np.exp(-np.maximum(0.0, dist_down - 12.0) / max(18.0, h * 0.14)) * below_base * 0.18)[..., None]
+            refl_w = (clear_mask * np.exp(-np.maximum(0.0, dist_down - start_px) / max(18.0, h * 0.14)) * below_base * 0.18 * matte_scale)[..., None]
         else:
-            refl_w = np.clip(ra * clear_mask * 0.85, 0.0, 0.25)[..., None]
+            refl_w = (np.clip(ra * clear_mask * 0.85, 0.0, 0.25) * matte_scale)[..., None]
         out = np.clip(out + rl * refl_w, 0.0, 255.0)
 
     # 3. Normal-mapped dynamic relighting + #57 MTF optical softness match + rim decontamination

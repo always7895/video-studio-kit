@@ -153,6 +153,15 @@ class InvariantPropertyProofTests(unittest.TestCase):
         p_dof = pack3d_fast_passes(dof_bg, pk_hi, (72, 130, 88, 124), form_factor="stand_pouch")
         comp_dof = relight_pack_3d(dof_bg, p_dof, bg_ref_bgr=dof_bg)
         self.assertTrue(check_pack_sharpness_ratio(comp_dof, (72, 130, 88, 124), p_dof["pack_rgba"][130:254, 72:160, 3], max_ratio=3.0)["ok"])
+        # Highlighted center-lit tabletop (IN6 studio spot) passes INV-05 with bg_ref_bgr, while flat C1 sticker still fails
+        spot_bg = _make_textured_table(random.Random(79), base=78)
+        spot_bg[240:285, 65:165] = np.clip(spot_bg[240:285, 65:165].astype(np.int16) + 28, 0, 255).astype(np.uint8)
+        p_sp = pack3d_fast_passes(spot_bg, pk_hi, (72, 130, 88, 124), form_factor="stand_pouch", shadow_alpha=0.72)
+        c_sp = relight_pack_3d(spot_bg, p_sp, bg_ref_bgr=spot_bg)
+        self.assertTrue(check_pack_3d_grounding(c_sp, (72, 130, 88, 124), pack_meta=p_sp["meta"], bg_ref_bgr=spot_bg)["ok"])
+        flat_sp = spot_bg.copy()
+        flat_sp[130:254, 72:160] = cv2.resize(pk_hi[..., :3], (88, 124))
+        self.assertFalse(check_pack_3d_grounding(flat_sp, (72, 130, 88, 124), pack_meta={"mode": "2d_sticker"}, bg_ref_bgr=spot_bg)["ok"])
 
     def test_inv06_o1_bgm_continuity_rejects_dropouts(self):
         exe = shutil.which("ffmpeg")

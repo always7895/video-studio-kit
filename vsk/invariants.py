@@ -197,6 +197,7 @@ def check_pack_3d_grounding(
     *,
     key_dir: Sequence[float] = (0.45, -0.55),
     pack_meta: Mapping[str, Any] | None = None,
+    bg_ref_bgr: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """INV-05 (#58/#81): Verify 3D pass provenance and measurable contact shadow under pack bottom edge."""
     mode = (pack_meta or {}).get("mode", "flat_2d")
@@ -213,7 +214,11 @@ def check_pack_3d_grounding(
     side_luma = float(gray[y + max(0, h - 40) : cy1, rx0:rx1].mean()) if rx1 > rx0 else contact_luma
     below_luma = float(gray[ry0:ry1, cx0:cx1].mean()) if ry1 > ry0 and cx1 > cx0 else contact_luma
     ref_luma = max(side_luma, below_luma)
-    shadow_drop = ref_luma - contact_luma
+    direct_drop = 0.0
+    if bg_ref_bgr is not None and bg_ref_bgr.shape[:2] == (fh, fw) and cy1 > cy0 and cx1 > cx0:
+        bg_gray = cv2.cvtColor(bg_ref_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        direct_drop = float(bg_gray[cy0:cy1, cx0:cx1].mean()) - contact_luma
+    shadow_drop = max(ref_luma - contact_luma, direct_drop)
     is_3d = mode in ("3d_cycles", "3d_perspective")
     has_shadow = (shadow_drop >= 2.5) or (ref_luma < 14.0)
     return {
@@ -410,7 +415,7 @@ def verify_all_invariants(
         x, y, w, h = [int(v) for v in box]
         aroi = full_alpha[y : y + h, x : x + w] if full_alpha is not None else None
         inv04 = check_pack_sharpness_ratio(mid_f, box, aroi)
-        inv05 = check_pack_3d_grounding(mid_f, box, key_dir=pk.get("key_dir", meta.get("key_dir", (0.45, -0.55))), pack_meta=meta)
+        inv05 = check_pack_3d_grounding(mid_f, box, key_dir=pk.get("key_dir", meta.get("key_dir", (0.45, -0.55))), pack_meta=meta, bg_ref_bgr=bg_ref)
         pack_checks.append({"shot": sid, "INV-01": inv01, "INV-02": inv02, "INV-03": inv03, "INV-04": inv04, "INV-05": inv05})
 
     results["pack_segments"] = pack_checks
