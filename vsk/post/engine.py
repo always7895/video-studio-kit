@@ -170,7 +170,7 @@ def _mix(audio: dict, base: Path, offset: int) -> tuple[list[str], str] | None:
     parts = [f"[{offset+i}:a]" + (f"atrim={t.get('in',0.0)}:{t.get('in',0.0)+t.get('dur',DURATION)},asetpts=PTS-STARTPTS," if "dur" in t or "in" in t else "")
              + f"adelay={int(t.get('at',0)*1000)}:all=1,volume={t.get('gain_db',0.0)}dB[a{i}]" for i, t in enumerate(tracks)]
     amix = "".join(f"[a{i}]" for i in range(len(tracks))) + f"amix=inputs={len(tracks)}:normalize=0:duration=longest"
-    return [arg for t in tracks for arg in ("-i", str(_under(base, t["path"])))], ";".join(parts) + f";{amix},apad,atrim=0:{DURATION}"
+    return [arg for t in tracks for arg in ("-i", str(_under(base, t["path"])))], ";".join(parts) + f";{amix},apad,atrim=0:{DURATION},alimiter=limit=0.50:attack=2:release=40:level=false"
 
 def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, preset: str = "medium") -> dict:
     from ..qa.engine import _imread
@@ -204,7 +204,7 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
     if mix:
         i0, f0 = _mix(audio, base, 0)
         measured = parse_measurement(subprocess.run([exe, "-hide_banner", "-nostdin", *i0, "-filter_complex", f0 + "," + _filter(LUFS, TRUE_PEAK, 11.0), "-f", "null", "-"], capture_output=True, text=True).stderr)
-        tail = ["-filter_complex", f"{mix[1]},{_filter(LUFS, TRUE_PEAK, 11.0, measured)}[aout]", "-map", "0:v", "-map", "[aout]", "-c:a", "aac", "-b:a", "256k", "-ar", "48000"]
+        tail = ["-filter_complex", f"{mix[1]},{_filter(LUFS, TRUE_PEAK, 11.0, measured)},aresample=48000,alimiter=limit=0.80:attack=2:release=40:level=false[aout]", "-map", "0:v", "-map", "[aout]", "-c:a", "aac", "-b:a", "256k", "-ar", "48000"]
     subprocess.run([exe, "-hide_banner", "-nostdin", "-loglevel", "error", "-n", "-i", str(tmp), *(mix[0] if mix else []), *(tail if mix else []), "-c:v", "copy", "-t", str(DURATION), "-movflags", "+faststart", str(out)], check=True)
     tmp.unlink(missing_ok=True)
     report = {"output": out.name, "width": W, "height": H, "fps": FPS, "frames": TOTAL, "beats_used": bool(beats),
