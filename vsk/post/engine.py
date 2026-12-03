@@ -80,11 +80,38 @@ def render_kinetic_text(frame_bgr, text: str, t: float, *, kind: str = "pop", fo
         draw.text(((w - draw.textlength(line, font=font)) / 2, top + i * lh), line, font=font, fill=(255, 255, 255, 255), stroke_width=stroke, stroke_fill=(0, 0, 0, 255))
     return np.asarray(Image.alpha_composite(img, layer).convert("RGB"))[..., ::-1].copy()
 
-def detect_beats(audio_path) -> list[float]:
-    try: import librosa
-    except ImportError: return []
-    y, sr = librosa.load(str(audio_path), sr=None, mono=True)
-    return [float(t) for t in librosa.frames_to_time(librosa.beat.beat_track(y=y, sr=sr)[1], sr=sr)]
+def apply_reveal(frame_bgr, progress: float, mode: str = "wireframe"):
+    """Scanline wipe from Canny blueprint wireframe or matte clay look into photoreal frame."""
+    import cv2, numpy as np
+    h, w = frame_bgr.shape[:2]; x = max(0, min(w, int(w * float(progress))))
+    if x >= w: return frame_bgr
+    if mode == "clay":
+        g = cv2.cvtColor(cv2.bilateralFilter(frame_bgr, 5, 35, 35), cv2.COLOR_BGR2GRAY)
+        edge = cv2.Canny(g, 60, 150)
+        styled = cv2.cvtColor(np.clip(g.astype(np.int16) - (edge // 3), 24, 240).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+    else:
+        edge = cv2.dilate(cv2.Canny(cv2.GaussianBlur(frame_bgr, (3, 3), 0), 70, 160), np.ones((2, 2), np.uint8))
+        styled = np.full_like(frame_bgr, (20, 14, 11))
+        styled[::64, :] = (38, 28, 22); styled[:, ::64] = (38, 28, 22)
+        styled[edge > 0] = (255, 220, 110)
+    out = frame_bgr.copy(); out[:, x:] = styled[:, x:]
+    if 0 < x < w - 3: out[:, max(0, x-3):min(w, x+3)] = (255, 245, 210)
+    return out
+
+def detect_beats(audio_path, *, start_s: float = 0.0, dur: float = DURATION, ffmpeg: str = "ffmpeg") -> list[float]:
+    import numpy as np
+    try: raw = subprocess.check_output([ffmpeg, "-v", "error", "-ss", f"{start_s:.3f}", "-t", f"{dur:.3f}", "-i", str(audio_path), "-ac", "1", "-ar", "16000", "-f", "s16le", "-"], timeout=20)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired): return []
+    if len(raw) < 3200: return []
+    hop = 640  # 40ms frames = 25 Hz onset envelope
+    env = np.sqrt(np.mean((np.frombuffer(raw, np.int16).astype(np.float32)[:len(raw)//2//hop*hop].reshape(-1, hop) / 32768.0) ** 2, axis=1) + 1e-12)
+    flux = np.maximum(0.0, np.diff(env, prepend=env[0]))
+    thresh = float(np.mean(flux) + 1.15 * np.std(flux))
+    peaks, last = [], -999
+    for i in range(1, len(flux) - 1):
+        if flux[i] > thresh and flux[i] >= flux[i-1] and flux[i] > flux[i+1] and i - last >= 8:
+            peaks.append(round(i * hop / 16000.0, 3)); last = i
+    return peaks
 
 def plan_timeline(manifest: dict, beats: list[float] | None = None) -> list[dict]:
     shots, end = manifest["shots"], manifest.get("endcard")
@@ -131,7 +158,9 @@ def _segment_frames(seg: dict, base: Path):
                 ok, frame = cap.read()
                 if not ok: raise ValueError(f"{seg['src']}: source shorter than its shot")
                 pos += 1
-            yield _fit(frame, float(seg.get("zoom", 1.0)))
+            z_base = float(seg.get("zoom", 1.0))
+            z = z_base + 0.035 * max(0.0, 1.0 - k / 6.0) ** 2 if z_base > 1.0 else z_base
+            yield _fit(frame, z)
     finally: cap.release()
 
 def _mix(audio: dict, base: Path, offset: int) -> tuple[list[str], str] | None:
@@ -150,7 +179,7 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
     if out.exists(): raise FileExistsError(out)
     manifest, base = json.loads(manifest_path.read_text(encoding="utf-8")), manifest_path.parent
     exe, audio = ffmpeg or ffmpeg_exe(), manifest.get("audio", {})
-    beats = detect_beats(_under(base, audio["bgm"])) if manifest.get("beat_snap") and audio.get("bgm") else []
+    beats = detect_beats(_under(base, audio["bgm"]), start_s=float(audio.get("bgm_in", 0.0)), dur=float(audio.get("bgm_dur", DURATION)), ffmpeg=exe) if manifest.get("beat_snap") and audio.get("bgm") else []
     plan, placements, tmp = plan_timeline(manifest, beats), [], out.with_name(out.stem + ".video.tmp.mp4")
     enc = subprocess.Popen([exe, "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}",
                             "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", preset, "-crf", "16", "-pix_fmt", "yuv420p", str(tmp)], stdin=subprocess.PIPE)
@@ -161,7 +190,9 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
                 layers = pack_layers((H, W), _imread(_under(base, pack["path"]), -1), pack["box"], pack.get("shadow_alpha", 0.45), tuple(pack.get("key_dir", (0.4, -0.6))))
                 placements.append({k: layers[k] for k in ("box", "scale", "jitter_px")} | {"path": pack["path"], "frame": (seg["start"]+seg["end"])//2, "frames": [seg["start"], seg["end"]]})
             texts = seg.get("text") or []
+            rev, rev_s = seg.get("reveal"), min(float(seg.get("reveal_s", 0.45)), max(0.1, (seg["end"] - seg["start"]) / FPS))
             for k, frame in enumerate(_segment_frames(seg, base)):
+                if rev and (k / FPS) < rev_s: frame = apply_reveal(frame, (k + 0.5) / (rev_s * FPS), rev)
                 frame = apply_layers(frame, layers) if layers else frame
                 for t in texts if isinstance(texts, list) else [texts]:
                     frame = render_kinetic_text(frame, t["text"], k / FPS - float(t.get("at", 0.0)), kind=t.get("kind", "pop"), font_path=manifest.get("font"), size=t.get("size", 88), anchor=t.get("anchor", 0.28))

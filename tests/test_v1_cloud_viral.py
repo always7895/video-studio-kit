@@ -5,7 +5,7 @@ from unittest.mock import patch
 import cv2, numpy as np
 from vsk.cloud import GPUS, build_race_bundle, detect_gpu_tier
 from vsk.core import ConfigError
-from vsk.post.engine import grounded_pack_composite, plan_timeline, render_kinetic_text
+from vsk.post.engine import apply_reveal, detect_beats, grounded_pack_composite, plan_timeline, render_kinetic_text
 from vsk.qa.engine import viral_audit
 from vsk.race_worker import claim_lock, run_graph
 
@@ -97,3 +97,19 @@ class ViralPostAndQATests(unittest.TestCase):
                 subprocess.run([exe, "-v", "error", "-y", "-i", str(vid), "-i", str(wav), "-c:v", "libx264", "-c:a", "aac", "-shortest", str(mp4)], check=True)
                 from vsk.qa.engine import audio_metrics
                 self.assertTrue(audio_metrics(mp4, exe)["synthetic_suspect"])
+
+    def test_apply_reveal_and_detect_beats(self):
+        fr = np.full((240, 135, 3), 140, dtype=np.uint8)
+        cv2.rectangle(fr, (30, 40), (105, 190), (20, 120, 230), -1)
+        for m in ("wireframe", "clay"):
+            rev = apply_reveal(fr, 0.5, m)
+            self.assertEqual((rev.shape, rev.dtype), (fr.shape, np.uint8))
+            self.assertGreater(int(np.abs(rev.astype(int) - fr.astype(int)).sum()), 0)
+        if exe := shutil.which("ffmpeg"):
+            with tempfile.TemporaryDirectory() as d:
+                wav, sr = Path(d) / "beats.wav", 16000
+                t = np.arange(sr * 3, dtype=np.float32) / sr
+                sig = sum(np.exp(-40 * np.maximum(0, t - b)) * (t >= b) * np.sin(2 * np.pi * 110 * t) for b in (0.3, 0.9, 1.5, 2.1, 2.7))
+                with wave.open(str(wav), "wb") as w:
+                    w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr); w.writeframes((np.clip(sig, -1, 1) * 28000).astype(np.int16).tobytes())
+                self.assertGreaterEqual(len(detect_beats(wav, start_s=0.0, dur=3.0, ffmpeg=exe)), 4)
