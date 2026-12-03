@@ -74,7 +74,7 @@ def fallback_x2(src: Path, out: Path, fps: float = 24.0) -> None:
 def upscale(src: Path, dst: Path, up: dict, comfy: Path, work: Path) -> None:
     (tw, th), parts = up["target"], [src]; shutil.rmtree(work, ignore_errors=True); (frames := work / "frames").mkdir(parents=True)
     probe = sh("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=height,r_frame_rate", "-of", "csv=p=0", src, capture_output=True, text=True).stdout.strip()
-    fps_s, h_s = (probe.split(",", 1) + ["0"])[:2] if "," in probe else ("24/1", probe or "0")
+    h_s, fps_s = (probe.split(",", 1) + ["24/1"])[:2] if "," in probe else (probe or "0", "24/1")
     num, den = (float(x) for x in (fps_s.split("/") + ["1"])[:2]); fps = num / den if "/" in fps_s and den else 24.0
     if int(h_s or 0) < up["min_height"]:
         sh("ffmpeg", "-v", "error", "-i", src, frames / "f_%05d.png"); total, parts = len(list(frames.glob("f_*.png"))), []
