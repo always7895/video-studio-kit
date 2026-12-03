@@ -98,8 +98,8 @@ def crawl_viral_trends(
 def analyze_viral_video(video_path: str | Path, *, ffmpeg: str = "ffmpeg") -> dict:
     """Measure frame0 motion, pacing, cut cadence, static tail, beats, and 100-pt viral score."""
     import cv2, numpy as np
-    from ..post.engine import detect_beats
-    from ..qa.engine import _gray_frames, detect_cuts, frame_diffs
+    from .post.engine import detect_beats
+    from .qa.engine import _gray_frames, detect_cuts, frame_diffs
     video = Path(video_path)
     if not video.is_file(): raise FileNotFoundError(video)
     cap = cv2.VideoCapture(str(video))

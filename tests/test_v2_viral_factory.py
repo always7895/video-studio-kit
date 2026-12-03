@@ -133,6 +133,7 @@ class MediaTransitionAndDuckingTests(unittest.TestCase):
             self.skipTest("opencv/numpy not installed")
 
     def test_all_transitions_caption_styles_and_voice_ducking(self):
+        from vsk.crawl import analyze_viral_video
         from vsk.post.engine import TRANSITIONS, _mix, apply_transition, plan_timeline, render_kinetic_text
         a = np.full((320, 180, 3), 30, dtype=np.uint8)
         b = np.full((320, 180, 3), 210, dtype=np.uint8)
@@ -148,6 +149,16 @@ class MediaTransitionAndDuckingTests(unittest.TestCase):
         self.assertEqual(plan[-1]["end"], 1080)
 
         with tempfile.TemporaryDirectory() as d:
+            clip = Path(d) / "clip.mp4"
+            w = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"mp4v"), 24.0, (180, 320))
+            for i in range(48):
+                fr = np.full((320, 180, 3), 40, dtype=np.uint8)
+                cv2.circle(fr, (30 + i * 2, 160), 20, (255, 255, 255), -1)
+                w.write(fr)
+            w.release()
+            rep = analyze_viral_video(clip, ffmpeg="nonexistent_ffmpeg")
+            self.assertEqual(rep["frames"], 48)
+            self.assertIn("viral_score_100", rep)
             for nm in ("bgm.wav", "v1.wav"):
                 _fake_wav(Path(d) / nm, 1.0)
             args, flt = _mix({"bgm": "bgm.wav", "bgm_in": 0.0, "bgm_dur": 45.0, "voice": [{"path": "v1.wav", "at": 2.0, "dur": 1.0}]}, Path(d), 1, total_dur=45.0)
