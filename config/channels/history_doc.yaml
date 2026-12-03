@@ -1,0 +1,13 @@
+schema_version: 3
+id: history_doc
+channel: history_doc
+aspect: "16:9"
+fps: 24
+duration_s: 60.0
+hook_max_s: 3.0
+target_shot_s: [3.0, 5.0]
+rules:
+  - source_cited_quotes_max_40w
+  - no_fabricated_dialogue
+  - anonymous_or_archival_faces
+  - disposition_hold

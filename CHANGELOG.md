@@ -1,45 +1,21 @@
 # Changelog
 
-## 2.0.0
+## 3.0.0
 
 ### Added
-- `vsk.crawl`: compliant multi-platform public trend querying (`yt-dlp` / oEmbed) and real-frame viral metric scoring (`analyze_viral_video`, `recommend_blueprint`).
-- `vsk.story`: automated sensory & conversion-drama storyboard compiler (`generate_storyboard`), deterministic `compliance_scan`, CPU Blender Workbench blockout script generator, and locked per-speaker `edge-tts` dialogue mixer (`synthesize_dialogue`).
-- `vsk.post.engine`: flexible film duration support (`duration` in manifest), 8 viral transitions (`apply_transition`), `subtitle` / `hook_banner` caption styles, timed `until` caption bounds, and ffmpeg `sidechaincompress` voice-over-BGM ducking.
-- `vsk.publish`: 6-platform publish bundle builder (`youtube`, `instagram`, `tiktok`, `line_voom`, `x`, `threads`) with QA/compliance preflight, cover extraction, attribution locking, and SHA-256 `HOLD` gate blocking unapproved live uploads.
-- `vsk.pipeline`: one-command `vsk run` orchestrator tying crawl, story, TTS, Blender blockout, Colab race / assembly, QA, and HOLD publish bundling.
-- Optional `[viral]` dependency group in `pyproject.toml`.
+- `vsk.recipes`: 6 multi-domain channel presets (`product_ad`, `workplace_drama`, `finance_doc`, `history_doc`, `news_collage`, `science_explainer`) and 25 parametric shot recipe cards with explicit reference-inheritance specs.
+- `vsk.motion`: zero-node deterministic motion-graphics renderers (`render_candlestick_clip`, `render_timeline_map_clip`, `render_collage_broll_clip`, `render_science_viz_clip`, `render_fisheye_callout_clip`), `auto_pace_cut` talking-head silence trimmer, and `export_hyperframes_html`.
+- `vsk.gates`: 4-stage quality gates (`gate_plan` / `INV-14` anti-AI-slop, `gate_whitemodel` / `INV-13` 3D frustum & 2-actor screen-overlap solver, `gate_image`, `gate_video` with structured self-critique feedback).
+- `vsk.jianying`: standalone JianYing/CapCut draft generator (`export_jianying_draft`, microsecond timeline JSON, `HOLD`).
+- `vsk.backends`: local ecosystem probing and CPU `faster-whisper` timed caption alignment (`whisper_align_captions`).
+- `vsk.mcp_server`: stdio JSON-RPC 2.0 MCP server (`vsk mcp`) exposing all studio gates, motion renderers, assembly, and `HOLD` publish prep.
+- `config/channels/*.yaml` and root `SKILL.md`.
 
-## 0.2.0
+### Fixed
+- `vsk.pack3d.relight_pack_3d`: extracted exact 3D bottom-contact ambient occlusion silhouette and suppressed specular reflection inside the `0..12px` contact crease, eliminating opaque Pass 3 reflection bleed over shadows (`INV-03`/`INV-05`).
+- `vsk.pack3d`: blended constant-motion ease curve for hero camera orbits to avoid endpoint Hermite velocity stalls.
+- `vsk.qa.engine`: excluded 5-frame editorial transition neighborhoods from `detect_cuts` baseline windows and `in_shot_jumps` comparisons.
+- `vsk.post.engine`: added dynamic `width`/`height` support across `_fit`, `_segment_frames`, and `assemble_viral_film` so both `9:16` vertical and `16:9` widescreen manifests render cleanly.
 
-### Breaking
-- `config/qa.yaml`: key `arcface_frontal_cosine_min` is now `cosine_min` (default null).
-- QA extra uses `opencv-python-headless` instead of `opencv-python`; an environment with both installed can have two conflicting `cv2` packages, so uninstall `opencv-python` first.
-- `vsk build --out` now refuses a directory inside the repository.
-- No built-in face threshold. The hard-coded 0.65 is removed from code, `config/qa.yaml`
-  and the example projects. `score_identity` and `score_frames` need an explicit threshold
-  and raise `ThresholdNotConfigured` otherwise. Set `qa.face_cosine_min` (and optionally
-  `qa.face_cosine_min_oblique`) in your project YAML; the templates ship with `null`.
-- `requires-python` is now `>=3.12` (CI tests 3.12 and 3.13).
-
-### Added
-- Pluggable face backends: `insightface` (default) and `yunet_sface` (OpenCV Zoo, Apache-2.0 / MIT).
-- `vsk qa calibrate-face`: recommends a threshold at FPR <= 1% from your own pairs, needs
-  >= 50 positive and >= 300 negative pairs, reports Wilson 95% intervals, refuses otherwise.
-  Advisory only; every result stays HOLD.
-- Overrides outside the repository: `VSK_LOCAL_CONFIG`, `VSK_PROJECTS_DIR` (and
-  `--local-config`, `--projects-dir`). Precedence: CLI > env > repo templates.
-  `vsk doctor` shows which source is used. Do not paste its output into public issues.
-- `vsk build --out` refuses a directory inside the repository.
-- YuNet and SFace ONNX entries in `setup/models.yaml` (manual download, size and SHA-256 recorded).
-
-### Changed
-- ComfyUI-Manager is no longer a required custom node (optional, install by hand).
-- CI: actions pinned by commit SHA (checkout v7.0.1, setup-python v7.1.0), Python 3.12 and 3.13 matrix,
-  non-blocking job for newest numpy/opencv/insightface, comfyui-smoke stays on 3.12 (installs only `.[test]`).
-
-
-### Notes
-- FLUX.3 Klein remains a candidate, not a recipe: it must first pass on an unpatched pinned ComfyUI.
-  Licence text in `NOTICE.md` is the FLUX Kommunity License.
-- Tests cover interface and threshold logic only. Nothing here approves a deliverable.
+## 2.1.0 & 2.0.0
+- Added `vsk.pack3d` (Blender 5.2.3 Cycles CPU 4-pass & hero orbit renderer), `vsk.invariants` (`INV-01..INV-12`), `vsk.crawl`, `vsk.story`, `vsk.publish` (`HOLD` gate), and `tests/test_invariants_properties.py`.

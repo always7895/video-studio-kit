@@ -1,0 +1,13 @@
+schema_version: 3
+id: news_collage
+channel: news_collage
+aspect: "9:16"
+fps: 24
+duration_s: 30.0
+hook_max_s: 1.8
+target_shot_s: [1.8, 3.2]
+rules:
+  - cite_news_date_and_outlet
+  - no_synthetic_defamation
+  - require_visual_source_tag
+  - disposition_hold

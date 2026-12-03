@@ -118,7 +118,7 @@ def detect_cuts(diffs: Sequence[float], ratio: float = 6.0, floor: float = 12.0)
     scores = np.zeros(n, dtype=np.float64)
     for i in range(n):
         lo, hi = max(0, i - 18), min(n, i + 19)
-        left, right = d[lo : max(lo, i - 3)], d[min(hi, i + 4) : hi]
+        left, right = d[lo : max(lo, i - 5)], d[min(hi, i + 6) : hi]
         base_win = np.concatenate([left, right]) if (left.size + right.size) >= 3 else np.delete(d[max(0, i - 6) : min(n, i + 7)], i - max(0, i - 6))
         med = max(float(np.median(base_win)) if base_win.size else 0.0, 1e-6)
         v = float(d[i])
@@ -144,10 +144,25 @@ def freeze_runs(diffs: Sequence[float], eps: float = 0.3, min_len: int = 3) -> l
     return runs
 
 def in_shot_jumps(diffs: Sequence[float], cuts: Sequence[int], k: float = 4.0, floor: float = 12.0) -> list[int]:
-    import numpy as np; d, c = np.asarray(diffs, dtype=np.float64), set(cuts)
-    keep = np.array([i not in c for i in range(len(d))], dtype=bool)
-    med = float(np.median(d[keep])) if keep.any() else 0.0
-    return [i for i in range(len(d)) if keep[i] and d[i] > floor and d[i] > k * max(med, 1e-6)] if keep.any() else []
+    import numpy as np
+    d, n = np.asarray(diffs, dtype=np.float64), len(diffs)
+    if n == 0:
+        return []
+    cut_zone = {j for c in cuts for j in range(max(0, c - 5), min(n, c + 6))}
+    keep = np.array([i not in cut_zone for i in range(n)], dtype=bool)
+    if not keep.any():
+        return []
+    global_med = float(np.median(d[keep]))
+    out = []
+    for i in range(n):
+        if not keep[i]:
+            continue
+        nbrs = [float(d[j]) for j in list(range(max(0, i - 8), max(0, i - 1))) + list(range(min(n, i + 2), min(n, i + 9))) if keep[j]]
+        local_med = float(np.median(nbrs)) if nbrs else global_med
+        ref_med = max(global_med, local_med, 1e-6)
+        if d[i] > floor and d[i] > k * ref_med:
+            out.append(i)
+    return out
 
 def alt_ratio(diffs: Sequence[float]) -> float:
     import numpy as np

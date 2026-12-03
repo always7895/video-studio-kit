@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "video-studio-kit"
-version = "2.0.0"
-description = "End-to-end viral video automation: multi-platform trend crawl, storyboard/TTS/Blender blockout, 100x cloud GPU race, 9:16 transitions & HOLD publishing"
+version = "3.0.0"
+description = "Cross-domain viral video studio factory: 24+ shot recipes, motion graphics & procedural physics, Blender 3D integration, 4-gate invariants & whitemodel probe, JianYing draft export, MCP server & HOLD publishing"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"

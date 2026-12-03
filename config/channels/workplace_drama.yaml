@@ -1,0 +1,17 @@
+schema_version: 3
+id: workplace_drama
+channel: workplace_drama
+aspect: "9:16"
+fps: 24
+duration_s: 45.0
+hook_max_s: 2.5
+target_shot_s: [2.4, 3.6]
+endcard_max_s: 2.5
+pack_3d: true
+rules:
+  - ots_min_ratio_0.40
+  - no_front_lip_sync_vo
+  - organic_why_buy
+  - no_cheesy_cta
+  - arcface_verified
+  - disposition_hold

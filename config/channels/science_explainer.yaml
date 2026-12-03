@@ -1,0 +1,13 @@
+schema_version: 3
+id: science_explainer
+channel: science_explainer
+aspect: "16:9"
+fps: 24
+duration_s: 45.0
+hook_max_s: 2.2
+target_shot_s: [2.2, 4.0]
+rules:
+  - verifiable_constants_only
+  - labeled_axes_and_units
+  - no_medical_cures
+  - disposition_hold

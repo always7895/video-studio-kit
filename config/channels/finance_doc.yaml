@@ -1,0 +1,14 @@
+schema_version: 3
+id: finance_doc
+channel: finance_doc
+aspect: "16:9"
+fps: 24
+duration_s: 60.0
+hook_max_s: 2.5
+target_shot_s: [2.5, 4.5]
+rules:
+  - no_investment_advice
+  - no_buy_sell_calls
+  - allege_unproven_fraud
+  - cite_official_filing_or_stat
+  - disposition_hold

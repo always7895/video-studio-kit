@@ -242,25 +242,25 @@ def plan_timeline(manifest: dict, beats: list[float] | None = None) -> list[dict
         if near is not None and abs(near - bounds[i]) <= 6 and bounds[i-1] + MIN_SHOT <= near <= bounds[i+1] - MIN_SHOT: bounds[i] = near
     return [{**s, "start": a, "end": b} for s, a, b in zip(shots, bounds, bounds[1:])] + ([{**end, "endcard": True, "start": total-end_n, "end": total}] if end else [])
 
-def _fit(frame, zoom: float = 1.0, crop_x: float = 0.0, crop_y: float = 0.0):
+def _fit(frame, zoom: float = 1.0, crop_x: float = 0.0, crop_y: float = 0.0, out_w: int = W, out_h: int = H):
     import cv2
-    h, w = frame.shape[:2]; s = max(W / w, H / h) * zoom; cw, ch = W / s, H / s
+    h, w = frame.shape[:2]; s = max(out_w / w, out_h / h) * zoom; cw, ch = out_w / s, out_h / s
     cx = min(max(0, int(round((w - cw) * 0.5 * (1.0 + max(-1.0, min(1.0, float(crop_x))))))), max(0, w - int(cw)))
     cy = min(max(0, int(round((h - ch) * 0.5 * (1.0 + max(-1.0, min(1.0, float(crop_y))))))), max(0, h - int(ch)))
-    return cv2.resize(frame[cy:cy + int(ch), cx:cx + int(cw)], (W, H), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LANCZOS4)
+    return cv2.resize(frame[cy:cy + int(ch), cx:cx + int(cw)], (out_w, out_h), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LANCZOS4)
 
 def _under(base: Path, rel: str) -> Path:
     root = base.resolve()
     if not (p := (root / rel).resolve()).is_relative_to(root): raise ValueError(f"path escapes manifest dir: {rel}")
     return p
 
-def _segment_frames(seg: dict, base: Path):
+def _segment_frames(seg: dict, base: Path, out_w: int = W, out_h: int = H):
     import cv2
     from ..qa.engine import _imread
     n = seg["end"] - seg["start"]
     if seg.get("endcard"):
         if (raw := _imread(_under(base, seg["image"]))) is None: raise FileNotFoundError(seg["image"])
-        card = _fit(raw); yield from (card for _ in range(n)); return
+        card = _fit(raw, out_w=out_w, out_h=out_h); yield from (card for _ in range(n)); return
     cap, pos, frame = cv2.VideoCapture(str(_under(base, seg["src"]))), -1, None
     src_fps = cap.get(cv2.CAP_PROP_FPS) or FPS
     if not 1 <= src_fps <= 240: src_fps = FPS
@@ -275,7 +275,7 @@ def _segment_frames(seg: dict, base: Path):
                 pos += 1
             z_base, z_end = float(seg.get("zoom", 1.0)), float(seg.get("zoom_end", seg.get("zoom", 1.0)))
             z = z_base + (z_end - z_base) * (k / max(1, n - 1)) if abs(z_end - z_base) > 1e-4 else (z_base + 0.03 * max(0.0, 1.0 - k / 6.0) ** 2 if z_base > 1.0 else z_base)
-            yield _fit(frame, z, float(seg.get("crop_x", 0.0)), float(seg.get("crop_y", 0.0)))
+            yield _fit(frame, z, float(seg.get("crop_x", 0.0)), float(seg.get("crop_y", 0.0)), out_w=out_w, out_h=out_h)
     finally: cap.release()
 
 def _mix(audio: dict, base: Path, offset: int, total_dur: float = DURATION) -> tuple[list[str], str] | None:
@@ -354,6 +354,7 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
     manifest_path, out = Path(manifest_path), Path(out_mp4)
     if out.exists(): raise FileExistsError(out)
     manifest, base = json.loads(manifest_path.read_text(encoding="utf-8")), manifest_path.parent
+    mw, mh = int(manifest.get("width", W)), int(manifest.get("height", H))
     total_dur = float(manifest.get("duration", DURATION)); total_frames = round(total_dur * FPS)
     exe, audio = ffmpeg or ffmpeg_exe(), manifest.get("audio", {})
     beats = detect_beats(_under(base, audio["bgm"]), start_s=float(audio.get("bgm_in", 0.0)), dur=float(audio.get("bgm_dur", total_dur)), ffmpeg=exe) if manifest.get("beat_snap") and audio.get("bgm") else []
@@ -361,7 +362,7 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
     seg_imgs: list[list] = []
     for seg in plan:
         pack, layers, passes_3d = seg.get("pack"), None, None
-        bg_ref = _fit(_imread(_under(base, seg["image"]))) if seg.get("endcard") and seg.get("image") else None
+        bg_ref = _fit(_imread(_under(base, seg["image"])), out_w=mw, out_h=mh) if seg.get("endcard") and seg.get("image") else None
         if pack:
             pk_mode = pack.get("mode", "2d_legacy")
             if pk_mode == "3d_cycles" and pack.get("passes_dir") and (_under(base, pack["passes_dir"]) / "meta.json").is_file():
@@ -369,21 +370,21 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
                 placements.append({"box": passes_3d["box"], "scale": passes_3d["scale"], "jitter_px": 0.0, "mode": "3d_cycles",
                                    "passes_dir": pack["passes_dir"], "frame": (seg["start"]+seg["end"])//2, "frames": [seg["start"], seg["end"]]})
             elif pk_mode == "3d_perspective" and pack.get("path"):
-                ref0 = bg_ref if bg_ref is not None else next(_segment_frames(seg, base), None)
-                bg_use = ref0 if ref0 is not None else np.zeros((H, W, 3), dtype=np.uint8)
+                ref0 = bg_ref if bg_ref is not None else next(_segment_frames(seg, base, out_w=mw, out_h=mh), None)
+                bg_use = ref0 if ref0 is not None else np.zeros((mh, mw, 3), dtype=np.uint8)
                 passes_3d = pack3d_fast_passes(bg_use, _imread(_under(base, pack["path"]), -1), pack["box"],
                                                form_factor=pack.get("form_factor", "box"), key_dir=tuple(pack.get("key_dir", (0.4, -0.6))),
                                                shadow_alpha=pack.get("shadow_alpha", 0.62), reflect_alpha=float(pack.get("reflect_alpha", 0.16)))
                 placements.append({"box": passes_3d["box"], "scale": passes_3d["scale"], "jitter_px": 0.0, "mode": "3d_perspective",
                                    "path": pack["path"], "frame": (seg["start"]+seg["end"])//2, "frames": [seg["start"], seg["end"]]})
             else:
-                layers = pack_layers(bg_ref if bg_ref is not None else (H, W), _imread(_under(base, pack["path"]), -1), pack["box"],
+                layers = pack_layers(bg_ref if bg_ref is not None else (mh, mw), _imread(_under(base, pack["path"]), -1), pack["box"],
                                      pack.get("shadow_alpha", 0.58), tuple(pack.get("key_dir", (0.4, -0.6))), float(pack.get("reflect_alpha", 0.14)))
                 placements.append({k: layers[k] for k in ("box", "scale", "jitter_px")} | {"mode": "2d_grounded", "path": pack["path"], "frame": (seg["start"]+seg["end"])//2, "frames": [seg["start"], seg["end"]]})
         texts = seg.get("text") or []
         rev, rev_s = seg.get("reveal"), min(float(seg.get("reveal_s", 0.45)), max(0.1, (seg["end"] - seg["start"]) / FPS))
         frames = []
-        raw_frames = list(_segment_frames(seg, base))
+        raw_frames = list(_segment_frames(seg, base, out_w=mw, out_h=mh))
         bg0 = bg_ref if bg_ref is not None else (raw_frames[0] if raw_frames else None)
         for k, frame in enumerate(raw_frames):
             if rev and (k / FPS) < rev_s: frame = apply_reveal(frame, (k + 0.5) / (rev_s * FPS), rev)
@@ -404,7 +405,7 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
         if kind != "cut" and tf >= 2:
             for ti in range(tf):
                 seg_imgs[idx][ti] = apply_transition(seg_imgs[idx - 1][-tf + ti], seg_imgs[idx][ti], (ti + 1) / (tf + 1), kind)
-    enc = subprocess.Popen([exe, "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}",
+    enc = subprocess.Popen([exe, "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{mw}x{mh}",
                             "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", preset, "-crf", "19", "-pix_fmt", "yuv420p", str(tmp)], stdin=subprocess.PIPE)
     try:
         for frames in seg_imgs:
@@ -419,7 +420,7 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
         tail = ["-filter_complex", f"{mix[1]},{_filter(LUFS, TRUE_PEAK, 11.0, measured)},aresample=48000,alimiter=limit=0.80:attack=2:release=40:level=false[aout]", "-map", "0:v", "-map", "[aout]", "-c:a", "aac", "-b:a", "256k", "-ar", "48000"]
     subprocess.run([exe, "-hide_banner", "-nostdin", "-loglevel", "error", "-n", "-i", str(tmp), *(mix[0] if mix else []), *(tail if mix else []), "-c:v", "copy", "-t", str(total_dur), "-movflags", "+faststart", str(out)], check=True)
     tmp.unlink(missing_ok=True)
-    report = {"output": out.name, "width": W, "height": H, "fps": FPS, "frames": total_frames, "duration_s": total_dur, "beats_used": bool(beats),
+    report = {"output": out.name, "width": mw, "height": mh, "fps": FPS, "frames": total_frames, "duration_s": total_dur, "beats_used": bool(beats),
               "shots": [{k: v for k, v in s.items() if k != "text"} for s in plan if not s.get("endcard")],
               "endcard": next((s for s in plan if s.get("endcard")), None), "placements": placements, "loudness_measured": measured, "audio": "mixed" if mix else "none", "disposition": "HOLD"}
     out.with_suffix(".assembly.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")

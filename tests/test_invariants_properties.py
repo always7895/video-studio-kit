@@ -214,3 +214,55 @@ class InvariantPropertyProofTests(unittest.TestCase):
             ],
         }
         self.assertTrue(check_drama_continuity(good_sb)["ok"])
+
+    def test_c10_c11_c12_c13_whitemodel_cycles_refl_whip_and_slop_counterexamples(self):
+        from vsk.gates import check_anti_ai_slop, gate_plan, probe_whitemodel
+
+        # C10: 2 actors colinear with camera line of sight overlap on 2D screen -> INV-13 must reject
+        bad_scene = {
+            "duration": 6.0, "fps": 24, "size": [1080, 1920],
+            "subjects": [
+                {"id": "A", "role": "hero", "pos": [0.0, 0.0, 0.0], "height": 1.65},
+                {"id": "B", "pos": [0.05, 1.2, 0.0], "height": 1.65},
+            ],
+            "shots": [{"id": "S01", "dur": 6.0, "camera_pos": [0.0, -3.5, 1.3], "camera_target": [0.0, 0.5, 1.0], "lens_mm": 35.0}],
+        }
+        self.assertFalse(probe_whitemodel(bad_scene)["ok"])
+        good_scene = {**bad_scene, "subjects": [
+            {"id": "A", "role": "hero", "pos": [-0.75, 0.0, 0.0], "height": 1.65},
+            {"id": "B", "pos": [0.75, 0.4, 0.0], "height": 1.65},
+        ]}
+        self.assertTrue(probe_whitemodel(good_scene)["ok"])
+
+        # C11: opaque Cycles reflection_rgba (alpha=255) over dark/mid table must pass INV-03 & INV-05
+        rng = random.Random(202611)
+        bg = _make_textured_table(rng, base=110)
+        pk = _make_pack_rgba(rng)
+        box = (70, 130, 88, 124)
+        passes = pack3d_fast_passes(bg, pk, box, shadow_alpha=0.65)
+        opaque_rf = passes["reflection_rgba"].copy()
+        opaque_rf[..., :3] = 145
+        opaque_rf[..., 3] = 255
+        passes["reflection_rgba"] = opaque_rf
+        comp = relight_pack_3d(bg, passes, bg_ref_bgr=bg, match_sharpness=False)
+        self.assertTrue(check_pack_ring_halo([comp] * 4, passes["pack_rgba"][..., 3])["ok"])
+        self.assertTrue(check_pack_3d_grounding(comp, box, pack_meta={"mode": "3d_cycles"})["ok"])
+
+        # C12: 5-frame whip_right & flash_white across active footage never trigger false in_shot_jumps
+        base_a = np.full((170, 96, 3), 30, dtype=np.uint8)
+        cv2.rectangle(base_a, (8, 25), (48, 125), (180, 90, 40), -1)
+        base_b = np.full((170, 96, 3), 210, dtype=np.uint8)
+        cv2.circle(base_b, (60, 95), 25, (30, 50, 190), -1)
+        seq = [base_a.copy() for _ in range(18)]
+        seq.extend([apply_transition(base_a, base_b, (k + 1) / 6.0, "whip_right") for k in range(5)])
+        seq.extend([base_b.copy() for _ in range(18)])
+        df = frame_diffs([cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(np.float32) for f in seq])
+        cuts = detect_cuts(df)
+        self.assertGreaterEqual(len(cuts), 1)
+        self.assertEqual(in_shot_jumps(df, cuts=cuts), [])
+
+        # C13: AI cliche cluster & uncited finance advice fail INV-14 / Gate 0
+        self.assertFalse(check_anti_ai_slop("總而言之，這真是一個值得注意的雙刃劍，不僅如此，綜上所述我們不能忽視。")["ok"])
+        bad_fin = {"channel": "finance_doc", "hook": "Big crash", "why_buy": "Explains debt", "sources": []}
+        self.assertFalse(gate_plan(bad_fin)["ok"])
+

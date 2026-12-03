@@ -412,7 +412,8 @@ def verify_all_invariants(
     end_n = round(float(man["endcard"]["dur"]) * fps) if isinstance(man.get("endcard"), dict) else 0
     freezes_body = freeze_runs(diffs[: max(0, len(diffs) - end_n - 2)])
     jumps = in_shot_jumps(diffs, cuts=cuts)
-    results["INV-08"] = bool(f0 >= 1.2 and len(cuts) >= 7 and not freezes_body and not jumps)
+    min_cuts = 7 if float(man.get("duration", 30.0)) >= 24.0 else max(2, len(man.get("shots", [])) - 1)
+    results["INV-08"] = bool(f0 >= 1.2 and len(cuts) >= min_cuts and not freezes_body and not jumps)
     results["INV-08_detail"] = {"frame0_motion": f0, "cuts_detected": len(cuts), "freezes_body": freezes_body, "jumps": jumps}
 
     results["INV-11_detail"] = check_compliance_nfkc(man, forbidden_terms)

@@ -1,0 +1,18 @@
+schema_version: 3
+id: product_ad
+channel: product_ad
+aspect: "9:16"
+fps: 24
+duration_s: 30.0
+hook_max_s: 2.0
+target_shot_s: [1.8, 3.0]
+endcard_max_s: 2.5
+pack_3d: true
+require_native_scale: true
+require_3d_grounding: true
+rules:
+  - no_medical_efficacy
+  - no_unverified_claims
+  - no_unapproved_pricing
+  - early_and_mid_product
+  - disposition_hold

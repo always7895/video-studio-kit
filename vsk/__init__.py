@@ -1,2 +1,2 @@
-"""video-studio-kit: end-to-end viral video automation suite (crawl, story, cloud race, post transitions, publish, HOLD)."""
-__version__ = "2.1.0"
+"""video-studio-kit v3.0.0: cross-domain viral studio factory (recipes, motion, 3D pack, 4-gate proofs, JianYing, MCP, HOLD)."""
+__version__ = "3.0.0"

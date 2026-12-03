@@ -360,7 +360,7 @@ if mode == "hero_orbit":
     max_scale_seen = 0.0
     for fi in range(n_fr):
         u = fi / max(1, n_fr - 1)
-        ease = u * u * (3.0 - 2.0 * u)
+        ease = 0.55 * u + 0.45 * (u * u * (3.0 - 2.0 * u))
         d_cur = cam_dist * (1.28 - 0.22 * ease)
         az = math.radians(az0 + (az1 - az0) * ease)
         el = math.radians(el0 + (el1 - el0) * math.sin(math.pi * 0.5 * u))
@@ -743,19 +743,49 @@ def relight_pack_3d(
     if x1 <= x0 or y1 <= y0:
         return frame_bgr.copy()
 
-    # 1. Cycles/3D directional shadow catcher pass (exact full-frame alpha darkening)
-    sh = passes["shadow_rgba"]
-    if sh is not None and sh.shape[:2] == (fh, fw):
-        sa = (sh[..., 3].astype(np.float32) / 255.0)[..., None]
-        # Avoid double-darkening if alpha channel already encodes transparent shadow density
-        out = out * (1.0 - sa * 0.72)
+    # 1. Extract exact 3D bottom-contact silhouette AO + Cycles directional shadow catcher pass
+    pa_full = passes["pack_rgba"][..., 3] > 64
+    roi_pa = pa_full[y0:y1, x0:x1]
+    col_ok = roi_pa.any(axis=0)
+    h_roi = y1 - y0
+    y_bot_cols = np.where(col_ok, y0 + (h_roi - 1 - np.argmax(roi_pa[::-1], axis=0)), y1 - 1).astype(np.float32)
+    y_bot_full = np.full(fw, float(np.median(y_bot_cols[col_ok])) if col_ok.any() else float(y1 - 1), dtype=np.float32)
+    y_bot_full[x0:x1] = np.where(col_ok, y_bot_cols, y_bot_full[x0:x1])
+    ao_line = np.zeros((fh, fw), dtype=np.float32)
+    if col_ok.any():
+        cs = x0 + np.flatnonzero(col_ok)
+        yb = np.clip(np.round(y_bot_full[cs]).astype(int), 0, fh - 1)
+        ao_line[yb, cs] = 1.0
+        ao_line[np.minimum(fh - 1, yb + 1), cs] = 1.0
+        ao_line[np.minimum(fh - 1, yb + 2), cs] = 0.85
+    ao_tight = cv2.GaussianBlur(ao_line, (0, 0), 3.2)
+    ao_tight = ao_tight / max(1e-4, float(ao_tight.max()))
+    ao_soft = cv2.GaussianBlur(ao_line, (0, 0), max(7.0, h * 0.032))
+    ao_soft = ao_soft / max(1e-4, float(ao_soft.max()))
+    row_idx = np.arange(fh, dtype=np.float32)[:, None]
+    dist_down = row_idx - y_bot_full[None, :]
+    below_base = np.clip((dist_down + 1.5) / 3.0, 0.0, 1.0)
+    pad_x = max(24, int(w * 0.16))
+    in_foot_x = np.zeros((1, fw), dtype=np.float32)
+    in_foot_x[0, max(0, x0 - pad_x) : min(fw, x1 + pad_x)] = 1.0
+    below_base = below_base * cv2.GaussianBlur(in_foot_x, (0, 0), 8.0)
 
-    # 2. Specular tabletop reflection pass
+    sh = passes["shadow_rgba"]
+    sa = (sh[..., 3].astype(np.float32) / 255.0) if (sh is not None and sh.shape[:2] == (fh, fw)) else np.zeros((fh, fw), dtype=np.float32)
+    ao_comb = np.clip(np.maximum(sa * 0.95, (0.58 * ao_tight + 0.24 * ao_soft) * below_base), 0.0, 0.85)
+    out = out * (1.0 - ao_comb[..., None])
+
+    # 2. Specular tabletop reflection suppressed strictly inside 0..12px contact AO crease
     rf = passes.get("reflection_rgba")
     if rf is not None and rf.shape[:2] == (fh, fw):
-        ra = (rf[..., 3].astype(np.float32) / 255.0)[..., None]
+        clear_crease = np.clip((np.maximum(0.0, dist_down) - 12.0) / 10.0, 0.0, 1.0)
         rl = rf[..., :3].astype(np.float32)
-        out = np.clip(out + rl * np.clip(ra * 1.15, 0.0, 0.45), 0.0, 255.0)
+        ra = rf[..., 3].astype(np.float32) / 255.0
+        if float((rf[..., 3] > 250).mean()) > 0.5:
+            refl_w = (clear_crease * np.exp(-np.maximum(0.0, dist_down - 12.0) / max(18.0, h * 0.14)) * below_base * 0.18)[..., None]
+        else:
+            refl_w = np.clip(ra * clear_crease * 0.85, 0.0, 0.25)[..., None]
+        out = np.clip(out + rl * refl_w, 0.0, 255.0)
 
     # 3. Normal-mapped dynamic relighting + #57 MTF optical softness match + rim decontamination
     pk = passes["pack_rgba"][y0:y1, x0:x1]
