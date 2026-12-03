@@ -108,6 +108,16 @@ class InvariantPropertyProofTests(unittest.TestCase):
             halos.append(bad)
         res_halo = check_pack_ring_halo(halos, alpha_full)
         self.assertFalse(res_halo["ok"], f"Injected white fringe escaped INV-03: {res_halo}")
+        # Natural bright streak present in untouched bg_ref_bgr passes, while newly injected fringe fails
+        nat_bg = bg.copy()
+        nat_bg[110:158, 72:77] = (230, 230, 230)
+        p_nat = pack3d_fast_passes(nat_bg, pk, box, shadow_alpha=0.55)
+        nat_fr = [relight_pack_3d(nat_bg, p_nat, bg_ref_bgr=nat_bg, match_sharpness=False) for _ in range(4)]
+        self.assertTrue(check_pack_ring_halo(nat_fr, p_nat["pack_rgba"][..., 3], bg_ref_bgr=nat_bg)["ok"])
+        nat_bad = [f.copy() for f in nat_fr]
+        for f in nat_bad:
+            f[110:158, 82:86] = (240, 240, 240)
+        self.assertFalse(check_pack_ring_halo(nat_bad, p_nat["pack_rgba"][..., 3], bg_ref_bgr=nat_bg)["ok"])
 
     def test_inv04_sharpness_and_inv05_3d_grounding_property_trials(self):
         rng = random.Random(202604)

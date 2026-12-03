@@ -61,10 +61,23 @@ def check_pack_measured_shift(frames_bgr: Sequence[np.ndarray], box: Sequence[in
     return {"invariant": "INV-02", "ok": mx <= max_shift_px, "max_shift_px": mx, "threshold_px": max_shift_px, "shifts": shifts[:16]}
 
 
-def check_pack_ring_halo(frames_bgr: Sequence[np.ndarray], pack_alpha_full: np.ndarray, *, edge_tol: int = 3) -> dict[str, Any]:
+def check_pack_ring_halo(
+    frames_bgr: Sequence[np.ndarray],
+    pack_alpha_full: np.ndarray,
+    *,
+    edge_tol: int = 3,
+    bg_ref_bgr: np.ndarray | None = None,
+) -> dict[str, Any]:
     """INV-03: Detect bright/chromatic outer ring halos using robust L median/MAD reference band + 3-frame IoU tracking."""
     if not frames_bgr:
         return {"invariant": "INV-03", "ok": True, "places": 0, "tracks": []}
+    fh_r, fw_r = frames_bgr[0].shape[:2]
+    min_area = max(12, round(fh_r * fw_r / 40_000))
+    lab_bg = (
+        cv2.cvtColor(bg_ref_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+        if (bg_ref_bgr is not None and bg_ref_bgr.shape[:2] == (fh_r, fw_r))
+        else None
+    )
     alpha = pack_alpha_full > 0
     if not alpha.any():
         return {"invariant": "INV-03", "ok": False, "places": 1, "error": "empty alpha"}
@@ -94,11 +107,15 @@ def check_pack_ring_halo(frames_bgr: Sequence[np.ndarray], pack_alpha_full: np.n
         rz = dL / scale_L if scale_L > 0 else np.where(dL > 0, np.inf, 0.0)
         dab = np.hypot(lab[:, :, 1] - float(ref_med[1]), lab[:, :, 2] - float(ref_med[2]))
         cand = (((dL > 15.0) & (rz > 3.0)) | (dab > 12.0)) & ring & judgeable[None, :]
+        if lab_bg is not None:
+            dL_raw = lab[:, :, 0] - lab_bg[:, :, 0]
+            dab_raw = np.hypot(lab[:, :, 1] - lab_bg[:, :, 1], lab[:, :, 2] - lab_bg[:, :, 2])
+            cand = cand & ((dL_raw > 10.0) | (dab_raw > 10.0))
         n_cc, labels, stats, _ = cv2.connectedComponentsWithStats(cand.astype(np.uint8), connectivity=8)
         cur_blocks: list[np.ndarray] = []
         for cid in range(1, n_cc):
             bw_c, bh_c, area = int(stats[cid, cv2.CC_STAT_WIDTH]), int(stats[cid, cv2.CC_STAT_HEIGHT]), int(stats[cid, cv2.CC_STAT_AREA])
-            if area < 12 or max(bw_c, bh_c) / max(1, min(bw_c, bh_c)) < 3.0:
+            if area < min_area or max(bw_c, bh_c) / max(1, min(bw_c, bh_c)) < 3.0:
                 continue
             blk = labels == cid
             v_ratio = float(vert_tan[blk].mean())
@@ -342,12 +359,12 @@ def verify_all_invariants(
     for idx, s in enumerate(all_segs):
         sd = float(s.get("dur", 0.0))
         if s.get("pack"):
-            pack_segs.append((s.get("id", f"seg{idx}"), s["pack"], round(t_cur * fps), round((t_cur + sd) * fps)))
+            pack_segs.append((s.get("id", f"seg{idx}"), s["pack"], round(t_cur * fps), round((t_cur + sd) * fps), s.get("image")))
         t_cur += sd
 
     # Measure INV-01..INV-05 on every pack segment in the encoded MP4
     pack_checks = []
-    for sid, pk, f_st, f_en in pack_segs:
+    for sid, pk, f_st, f_en, seg_img in pack_segs:
         f_en = min(n_fr, f_en)
         cap = cv2.VideoCapture(str(vid_p))
         cap.set(cv2.CAP_PROP_POS_FRAMES, f_st)
@@ -375,7 +392,13 @@ def verify_all_invariants(
         else:
             inv01 = check_native_scale(src_wh, box)
         inv02 = check_pack_measured_shift(seg_frames, box)
-        inv03 = check_pack_ring_halo(seg_frames[:10], full_alpha) if full_alpha is not None else {"invariant": "INV-03", "ok": True, "skipped": "no full_alpha"}
+        bg_ref = None
+        if seg_img and seg_frames and (base / seg_img).is_file():
+            raw_bg = _imread(base / seg_img, cv2.IMREAD_COLOR)
+            if raw_bg is not None:
+                from .post.engine import _fit
+                bg_ref = _fit(raw_bg, out_w=seg_frames[0].shape[1], out_h=seg_frames[0].shape[0])
+        inv03 = check_pack_ring_halo(seg_frames[:10], full_alpha, bg_ref_bgr=bg_ref) if full_alpha is not None else {"invariant": "INV-03", "ok": True, "skipped": "no full_alpha"}
         mid_f = seg_frames[len(seg_frames) // 2]
         x, y, w, h = [int(v) for v in box]
         aroi = full_alpha[y : y + h, x : x + w] if full_alpha is not None else None
