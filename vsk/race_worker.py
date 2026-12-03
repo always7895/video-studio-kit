@@ -58,7 +58,7 @@ def run_graph(graph: dict, comfy: Path) -> list[Path]:
             if status.get("status_str") == "error": raise RuntimeError(json.dumps(status.get("messages", []))[-2000:])
             time.sleep(3)
         return [comfy / "output" / i.get("subfolder", "") / i["filename"] for o in entry["outputs"].values()
-                for v in o.values() if isinstance(v, list) for i in v if isinstance(i, dict) and i.get("type") != "temp" and i.get("filename", "").endswith(VIDEO)]
+                for v in o.values() if isinstance(v, list) for i in v if isinstance(i, dict) and i.get("type", "output") == "output" and i.get("filename", "").endswith(VIDEO)]
     finally:
         try: api("/free", {"unload_models": True, "free_memory": True})
         except OSError: pass
@@ -101,9 +101,11 @@ def main() -> int:
     proc = start_comfy(comfy, plan["comfy_args"])
     try:
         for shot in plan["shots"]:
-            for img in shot["inputs"]: shutil.copy2(job / "inputs" / img, comfy / "input" / img)
-            (job / "out").mkdir(parents=True, exist_ok=True)
-            upscale(run_graph(shot["graph"], comfy)[0], job / "out" / f"{shot['id']}.mp4", m["upscale"], comfy, Path(os.environ.get("VSK_WORK_DIR", "/content/vsk_work")) / shot["id"])
+            out_mp4 = job / "out" / f"{shot['id']}.mp4"
+            if not out_mp4.is_file():
+                for img in shot["inputs"]: shutil.copy2(job / "inputs" / img, comfy / "input" / img)
+                (job / "out").mkdir(parents=True, exist_ok=True)
+                upscale(run_graph(shot["graph"], comfy)[0], out_mp4, m["upscale"], comfy, Path(os.environ.get("VSK_WORK_DIR", "/content/vsk_work")) / shot["id"])
             done.append({"id": shot["id"], "recipe": shot["recipe"], "file": f"out/{shot['id']}.mp4"})
             (job / "status.json").write_text(json.dumps({"gpu": name, "tier": tier, "done": done}, indent=1))
     finally: proc.terminate()

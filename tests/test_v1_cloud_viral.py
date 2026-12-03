@@ -7,7 +7,7 @@ from vsk.cloud import GPUS, build_race_bundle, detect_gpu_tier
 from vsk.core import ConfigError
 from vsk.post.engine import grounded_pack_composite, plan_timeline, render_kinetic_text
 from vsk.qa.engine import viral_audit
-from vsk.race_worker import claim_lock
+from vsk.race_worker import claim_lock, run_graph
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,6 +41,15 @@ class CloudRaceTests(unittest.TestCase):
             j = Path(d)
             self.assertTrue(claim_lock(j, {"gpu": "T4"}))
             self.assertFalse(claim_lock(j, {"gpu": "H100"}))
+
+    def test_run_graph_ignores_input_and_temp_outputs(self):
+        hist = {"p1": {"status": {"completed": True}, "outputs": {
+            "1": {"videos": [{"filename": "in_c000.mp4", "subfolder": "", "type": "input"}]},
+            "2": {"videos": [{"filename": "tmp.mp4", "subfolder": "", "type": "temp"}]},
+            "81": {"videos": [{"filename": "out_x2.mp4", "subfolder": "vsk_race", "type": "output"}]},
+        }}}
+        with patch("vsk.race_worker.api", side_effect=[{"prompt_id": "p1"}, hist, {}]):
+            self.assertEqual(run_graph({}, Path("/comfy")), [Path("/comfy/output/vsk_race/out_x2.mp4")])
 
 class ViralPostAndQATests(unittest.TestCase):
     def test_grounded_pack_scale_and_shadow_enforced(self):
