@@ -1,16 +1,10 @@
 schema_version: 1
-# Every automated check is advisory. Nothing here approves a deliverable;
-# a human reviewer signs off. Default disposition is HOLD.
+# Every automated check is advisory. Nothing here approves a deliverable; a human reviewer signs off.
 default_disposition: HOLD
 profiles:
   standard:
-    face:
-      # null = not configured; face QA refuses to run until a project sets a calibrated value.
-      cosine_min: null
-    flow:
-      background_mean_px_max: 1.5
-    dup:
-      half_rate_alt_ratio_below: 0.3
-    review:
-      checks_are_advisory: true
-      automatic_approval: false
+    face: {cosine_min: null}  # null = not configured; face QA refuses to run until a project sets a calibrated value
+    flow: {background_mean_px_max: 1.5}
+    dup: {half_rate_alt_ratio_below: 0.3}
+    viral: {width: 1080, height: 1920, fps: 24, duration_s: 30.0, static_tail_max_s: 2.5, pack_scale_max: 1.0, pack_jitter_max_px: 0.1, lufs: -14.0, true_peak_max_db: -1.0}
+    review: {checks_are_advisory: true, automatic_approval: false}

@@ -16,10 +16,12 @@ class SetupTests(unittest.TestCase):
         for m in doc["models"]:
             names.add(m["name"])
             self.assertTrue(m["license"])
-            self.assertRegex(m["sha256"], r"^[0-9a-f]{64}$")
             self.assertIsInstance(m["size"], int)
+            if m["sha256"] is not None:
+                self.assertRegex(m["sha256"], r"^[0-9a-f]{64}$")
             if m.get("manual"):
                 continue
+            self.assertRegex(m["sha256"], r"^[0-9a-f]{64}$")
             self.assertRegex(m["url"], r"^https://huggingface\.co/.+/resolve/[0-9a-f]{40}/")
         registry = yaml.safe_load((ROOT / "config/registry/models.yaml").read_text(encoding="utf-8"))
         for entry in registry["models"].values():

@@ -1,0 +1,12 @@
+schema_version: 1
+id: wan22_ti2v_5b
+kind: video
+description: "Wan 2.2 TI2V 5B image-to-video; width/height step 32, frames 4k+1. 544x960 on L4, 480x864 on T4 (--lowvram)"
+workflow: {path: workflows/api/wan22_ti2v_5b.api.json, sha256: 28e163fcc2bc8760b4191dcd2bfcba55aa8f1464c34863b034a4fd9f1f02ed30}
+parameters: {model: {node: '1', input: unet_name}, text_encoder: {node: '2', input: clip_name}, vae: {node: '3', input: vae_name},
+  prompt: {node: '4', input: text}, negative: {node: '5', input: text}, source_image: {node: '6', input: image}, shift: {node: '8', input: shift},
+  width: {node: '7', input: width}, height: {node: '7', input: height}, frames: {node: '7', input: length}, seed: {node: '9', input: seed},
+  steps: {node: '9', input: steps}, cfg: {node: '9', input: cfg}, sampler: {node: '9', input: sampler_name}, scheduler: {node: '9', input: scheduler},
+  fps: {node: '80', input: fps}, filename_prefix: {node: '81', input: filename_prefix}}
+defaults: {model: wan2.2_ti2v_5B_fp16.safetensors, text_encoder: umt5_xxl_fp8_e4m3fn_scaled.safetensors, vae: wan2.2_vae.safetensors,
+  width: 544, height: 960, frames: 121, steps: 20, cfg: 5.0, shift: 8.0, sampler: uni_pc, scheduler: simple, fps: 24.0}

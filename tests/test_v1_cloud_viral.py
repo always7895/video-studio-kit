@@ -1,0 +1,90 @@
+"""Unit tests for v1.0.0 cloud racing, grounded pack assembly, kinetic text and viral audit (HOLD)."""
+import json, os, shutil, subprocess, tempfile, unittest, wave
+from pathlib import Path
+from unittest.mock import patch
+import cv2, numpy as np
+from vsk.cloud import GPUS, build_race_bundle, detect_gpu_tier
+from vsk.core import ConfigError
+from vsk.post.engine import grounded_pack_composite, plan_timeline, render_kinetic_text
+from vsk.qa.engine import viral_audit
+from vsk.race_worker import claim_lock
+
+ROOT = Path(__file__).resolve().parents[1]
+
+class CloudRaceTests(unittest.TestCase):
+    def test_all_five_gpus_accepted_including_t4_and_l4(self):
+        self.assertEqual(detect_gpu_tier("NVIDIA H100 80GB HBM3", 80)["tier"], "S")
+        self.assertEqual(detect_gpu_tier("NVIDIA RTX PRO 6000 G4", 96)["tier"], "S")
+        self.assertEqual(detect_gpu_tier("NVIDIA A100-SXM4-40GB", 40)["tier"], "S")
+        b = detect_gpu_tier("NVIDIA L4", 22.5)
+        c = detect_gpu_tier("Tesla T4", 15.0)
+        self.assertEqual((b["tier"], b["wan_size"]), ("B", [544, 960]))
+        self.assertEqual((c["tier"], c["wan_size"], c["comfy_args"]), ("C", [480, 864], ["--lowvram", "--dont-upcast-attention"]))
+
+    def test_build_race_bundle_emits_notebook_and_manifest(self):
+        spec = {"job": "pilot_a", "shots": [{"id": "s01", "prompt": "pour", "image": "s01.png"},
+                                             {"id": "s02", "prompt": "turn", "image": "a.png", "last_image": "b.png"}]}
+        with tempfile.TemporaryDirectory() as d:
+            res = build_race_bundle(d, spec, "/content/drive/MyDrive/vsk", GPUS, root=ROOT)
+            self.assertEqual(res["disposition"], "HOLD")
+            for f in ("race_manifest.json", "race_worker.py", "race_worker.ipynb", "download_models.py", "install_comfyui.py"):
+                self.assertTrue((Path(d) / f).is_file())
+            nb = json.loads((Path(d) / "race_worker.ipynb").read_text(encoding="utf-8"))
+            self.assertEqual(nb["metadata"]["accelerator"], "GPU")
+            with self.assertRaises(FileExistsError):
+                build_race_bundle(d, spec, "/content/drive/MyDrive/vsk", GPUS, root=ROOT)
+        with self.assertRaises(ConfigError), tempfile.TemporaryDirectory() as d:
+            build_race_bundle(d, spec, "/tmp/not_drive", GPUS, root=ROOT)
+
+    def test_atomic_lock_winner_takes_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            j = Path(d)
+            self.assertTrue(claim_lock(j, {"gpu": "T4"}))
+            self.assertFalse(claim_lock(j, {"gpu": "H100"}))
+
+class ViralPostAndQATests(unittest.TestCase):
+    def test_grounded_pack_scale_and_shadow_enforced(self):
+        bg = np.full((400, 400, 3), 200, dtype=np.uint8)
+        pack = np.zeros((100, 80, 4), dtype=np.uint8)
+        pack[10:90, 10:70] = (40, 180, 90, 255)
+        out = grounded_pack_composite(bg, pack, (150, 200, 80, 100))
+        self.assertLess(int(out[305, 190].mean()), 200)  # cast shadow darkens floor below pack
+        with self.assertRaises(ValueError):
+            grounded_pack_composite(bg, pack, (10, 10, 81, 101))  # scale > 1.0 refused
+
+    def test_render_kinetic_text_and_timeline_guards(self):
+        img = np.zeros((640, 360, 3), dtype=np.uint8)
+        rendered = render_kinetic_text(img, "Spec Card Line", t=0.12, kind="pop")
+        self.assertGreater(int(rendered.sum()), 0)
+        shots = [{"src": "x.mp4", "dur": 2.5} for _ in range(11)]
+        plan = plan_timeline({"shots": shots, "endcard": {"image": "e.png", "dur": 2.5}})
+        self.assertEqual(plan[-1]["end"] - plan[0]["start"], 720)
+        with self.assertRaises(ValueError):
+            plan_timeline({"shots": [{"src": "x.mp4", "dur": 27.0}], "endcard": {"image": "e.png", "dur": 3.0}})
+        with self.assertRaises(ValueError):
+            plan_timeline({"shots": [{"src": "x.mp4", "dur": 30.0, "speed": 0.5}]})
+
+    def test_viral_audit_detects_synthetic_sine_and_static_tail(self):
+        with tempfile.TemporaryDirectory() as d:
+            vid = Path(d) / "synth.avi"
+            vw = cv2.VideoWriter(str(vid), cv2.VideoWriter_fourcc(*"MJPG"), 24.0, (270, 480))
+            rng = np.random.default_rng(0)
+            for k in range(72):
+                fr = rng.integers(0, 255, (480, 270, 3), dtype=np.uint8) if k < 10 else np.zeros((480, 270, 3), dtype=np.uint8)
+                vw.write(fr)
+            vw.release()
+            rep = viral_audit(vid, out_dir=Path(d) / "qa")
+            self.assertEqual(rep["disposition"], "HOLD")
+            self.assertIn("resolution", rep["flags"])
+            self.assertIn("duration", rep["flags"])
+            self.assertTrue((Path(d) / "qa/qa_report.json").is_file())
+            self.assertIn("frame0.png", rep["artifacts"])
+            if exe := shutil.which("ffmpeg"):
+                wav, mp4 = Path(d) / "sine.wav", Path(d) / "av.mp4"
+                t = np.linspace(0, 2.0, 32000, endpoint=False)
+                pcm = (np.sin(2 * np.pi * 440.0 * t) * 16000).astype(np.int16)
+                with wave.open(str(wav), "wb") as w:
+                    w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(pcm.tobytes())
+                subprocess.run([exe, "-v", "error", "-y", "-i", str(vid), "-i", str(wav), "-c:v", "libx264", "-c:a", "aac", "-shortest", str(mp4)], check=True)
+                from vsk.qa.engine import audio_metrics
+                self.assertTrue(audio_metrics(mp4, exe)["synthetic_suspect"])

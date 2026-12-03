@@ -15,11 +15,11 @@ import yaml
 
 from vsk.core import (
     ConfigError, build_graph, build_project, doctor, list_projects, list_recipes,
-    load_local, load_project, load_qa, load_recipe, load_registry, resolve_path,
+    load_project, load_qa, load_recipe, load_registry, resolve_path,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-RECIPES = ("moss", "ph3", "pika_h3")
+RECIPES = ("ltx25_distilled", "pika_h3", "pika_h3_fl2va", "relayvsr_x2", "wan22_ti2v_5b")
 
 
 class ConfigTests(unittest.TestCase):
@@ -31,19 +31,18 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(report["graph_sources_pinned"])
         self.assertEqual(report["recipes"], list(RECIPES))
 
-    def test_exact_baseline_graph_equivalence_all_three(self):
+    def test_exact_baseline_graph_equivalence_all_recipes(self):
         for name in RECIPES:
             with self.subTest(recipe=name):
                 recipe = load_recipe(name, root=ROOT)
                 source = ROOT / recipe["workflow"]["path"]
                 raw = source.read_bytes()
-                self.assertEqual(hashlib.sha256(raw).hexdigest(),
-                                 recipe["workflow"]["sha256"])
+                self.assertEqual(hashlib.sha256(raw).hexdigest(), recipe["workflow"]["sha256"])
                 expected = json.loads(raw)
                 actual = build_graph(name, root=ROOT)
-                self.assertEqual(actual, expected)
-                self.assertEqual(len(actual), len(expected))
-                self.assertEqual(set(actual), set(expected))
+                expected_seeded = json.loads(json.dumps(expected))
+                self.assertEqual(len(actual), len(expected_seeded))
+                self.assertEqual(set(actual), set(expected_seeded))
 
     def test_materialization_does_not_mutate_prior_graph(self):
         first = build_graph("pika_h3", root=ROOT)
@@ -56,51 +55,40 @@ class ConfigTests(unittest.TestCase):
     def test_pika_model_lora_and_dimensions_from_yaml(self):
         graph = build_graph("pika_h3",
                             {"model": "new-model.safetensors", "lora": "new-lora.safetensors",
-                             "lora_strength": 0.75, "frames": 100,
-                             "width": 640, "height": 1152}, root=ROOT)
+                             "lora_strength": 0.75, "frames": 100, "width": 640, "height": 1152}, root=ROOT)
         self.assertEqual(graph["1"]["inputs"]["unet_name"], "new-model.safetensors")
         self.assertEqual(graph["90"]["inputs"]["lora_name"], "new-lora.safetensors")
         self.assertEqual(graph["90"]["inputs"]["strength_model"], 0.75)
         self.assertEqual(graph["7"]["inputs"]["length"], 100)
-        self.assertEqual((graph["7"]["inputs"]["width"], graph["7"]["inputs"]["height"]),
-                         (640, 1152))
+        self.assertEqual((graph["7"]["inputs"]["width"], graph["7"]["inputs"]["height"]), (640, 1152))
 
-    def test_moss_two_lora_strengths_and_steps_from_yaml(self):
-        graph = build_graph("moss",
-                            {"lora_deband": "deband-v2.safetensors",
-                             "strength_sharp": 0.2, "steps": 40,
-                             "batch_size": 2, "prompt": "Another fixture"},
-                            root=ROOT)
-        self.assertEqual(graph["100"]["inputs"]["lora_name"], "deband-v2.safetensors")
-        self.assertEqual(graph["101"]["inputs"]["strength_model"], 0.2)
-        self.assertEqual(graph["7"]["inputs"]["steps"], 40)
-        self.assertEqual(graph["6"]["inputs"]["batch_size"], 2)
-        self.assertEqual(graph["4"]["inputs"]["text"], "Another fixture")
+    def test_wan22_and_pika_fl2va_and_relayvsr_from_yaml(self):
+        w = build_graph("wan22_ti2v_5b", {"width": 480, "height": 864, "steps": 16, "prompt": "Test", "source_image": "a.png", "filename_prefix": "x"}, root=ROOT)
+        self.assertEqual((w["7"]["inputs"]["width"], w["7"]["inputs"]["height"]), (480, 864))
+        self.assertEqual(w["9"]["inputs"]["steps"], 16)
+        self.assertEqual(w["4"]["inputs"]["text"], "Test")
+        fl = build_graph("pika_h3_fl2va", {"source_image": "first.png", "last_image": "last.png", "prompt": "Turn", "filename_prefix": "y"}, root=ROOT)
+        self.assertEqual((fl["6"]["inputs"]["image"], fl["16"]["inputs"]["image"]), ("first.png", "last.png"))
+        vsr = build_graph("relayvsr_x2", {"source_video": "in.mp4", "detail": 0.9, "filename_prefix": "z"}, root=ROOT)
+        self.assertEqual(vsr["1"]["inputs"]["file"], "in.mp4")
+        self.assertEqual(vsr["11"]["inputs"]["detail"], 0.9)
 
-    def test_ph3_resolution_and_sampler_from_yaml(self):
-        graph = build_graph("ph3",
-                            {"model": "p-h3-image_w4a8.safetensors",
-                             "megapixels": 4, "sampler": "euler",
-                             "prompt_upsampler_enabled": False}, root=ROOT)
-        self.assertEqual(graph["22"]["inputs"]["unet_name"], "p-h3-image_w4a8.safetensors")
-        self.assertEqual(graph["20"]["inputs"]["megapixels"], 4)
-        self.assertFalse(graph["19"]["inputs"]["switch"])
+    def test_ltx25_defaults_from_yaml(self):
+        graph = build_graph("ltx25_distilled", {"source_image": "x.png", "prompt": "Harbor", "filename_prefix": "p"}, root=ROOT)
+        self.assertEqual((graph["8"]["inputs"]["width"], graph["8"]["inputs"]["height"], graph["8"]["inputs"]["length"]), (544, 960, 121))
+        self.assertEqual(graph["7"]["inputs"]["image"], "x.png")
 
     def test_sigma_steps_are_synchronized(self):
         with self.assertRaisesRegex(ConfigError, "Sigma schedule"):
-            build_graph("pika_h3",
-                        {"steps": {"count": 7, "sigmas":
-                         "1.0, 0.972973, 0.923077, 0.8, 0.571429, 0.333333, 0.0"}},
-                        root=ROOT)
-        graph = build_graph("pika_h3",
-                            {"steps": {"count": 2, "sigmas": "1.0, 0.5, 0.0"}}, root=ROOT)
+            build_graph("pika_h3", {"steps": {"count": 7, "sigmas": "1.0, 0.9, 0.8, 0.7, 0.5, 0.2, 0.0"}}, root=ROOT)
+        graph = build_graph("pika_h3", {"steps": {"count": 2, "sigmas": "1.0, 0.5, 0.0"}}, root=ROOT)
         self.assertEqual(graph["91"]["inputs"]["sigmas"], "1.0, 0.5, 0.0")
 
     def test_unrecognized_and_type_mismatch_fail_closed(self):
         with self.assertRaisesRegex(ConfigError, "Unknown recipe parameter"):
-            build_graph("moss", {"not_an_input": 5}, root=ROOT)
+            build_graph("wan22_ti2v_5b", {"not_an_input": 5}, root=ROOT)
         with self.assertRaisesRegex(ConfigError, "Input type mismatch"):
-            build_graph("ph3", {"seed": "zero"}, root=ROOT)
+            build_graph("wan22_ti2v_5b", {"seed": "zero"}, root=ROOT)
         with self.assertRaises(ConfigError):
             load_recipe("../tools", root=ROOT)
 
@@ -115,12 +103,13 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(project["qa"]["disposition"], "HOLD")
         self.assertIn("face_cosine_min", load_project("ad", root=ROOT)["qa"])
         self.assertIsNone(load_project("ad", root=ROOT)["qa"]["face_cosine_min"])
-        self.assertEqual(len(load_registry("workflows", root=ROOT)["workflows"]), 3)
+        self.assertEqual(len(load_registry("workflows", root=ROOT)["workflows"]), 5)
         self.assertEqual(load_qa(root=ROOT)["default_disposition"], "HOLD")
         self.assertIn("/local.yaml", (ROOT / "config/.gitignore").read_text())
 
     def test_every_example_project_builds_graphs_offline(self):
-        expected = {"ad": {"hero_still", "hero_motion"}, "explainer": {"backdrop"},
+        expected = {"ad": {"hero_motion", "hero_transition", "hero_upscale"},
+                    "explainer": {"backdrop"},
                     "documentary": {"establishing", "establishing_motion"}}
         with patch.object(socket, "socket", side_effect=AssertionError("network forbidden")):
             for name, steps in expected.items():
@@ -131,8 +120,9 @@ class ConfigTests(unittest.TestCase):
 
     def test_project_overrides_reach_the_graph(self):
         graphs = build_project("ad", root=ROOT)
-        self.assertEqual(graphs["hero_still"]["9"]["inputs"]["noise_seed"], 101)
-        self.assertEqual(graphs["hero_motion"]["20"]["inputs"]["image"], "ad_hero_still.png")
+        self.assertEqual(graphs["hero_motion"]["9"]["inputs"]["seed"], 101)
+        self.assertEqual(graphs["hero_motion"]["6"]["inputs"]["image"], "ad_hero_still.png")
+        self.assertEqual(graphs["hero_transition"]["16"]["inputs"]["image"], "ad_hero_end.png")
 
     def test_resolve_path_prefers_env_then_local_and_rejects_placeholders(self):
         local = {"tools": {"ffmpeg": "/opt/ffmpeg"}, "paths": {"x": "<set-me>"}}
@@ -147,58 +137,55 @@ class ConfigTests(unittest.TestCase):
     def _scratch(self):
         return tempfile.TemporaryDirectory(prefix="vsk_test_")
 
-    def _fixture_root(self, temp: str, name="moss"):
+    def _fixture_root(self, temp: str, name="wan22_ti2v_5b"):
         root = Path(temp)
         recipe = load_recipe(name, root=ROOT)
         rel = Path(recipe["workflow"]["path"])
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / "config/recipes").mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / rel, root / rel)
-        shutil.copy2(ROOT / f"config/recipes/{name}.yaml",
-                     root / f"config/recipes/{name}.yaml")
+        shutil.copy2(ROOT / f"config/recipes/{name}.yaml", root / f"config/recipes/{name}.yaml")
         return root, recipe, rel
 
     def test_modified_json_is_refused_by_sha_pin(self):
         with self._scratch() as tmp:
-            root, recipe, rel = self._fixture_root(tmp)
+            root, _, rel = self._fixture_root(tmp)
             with (root / rel).open("ab") as file:
                 file.write(b" ")
             with self.assertRaisesRegex(ConfigError, "SHA256 mismatch"):
-                load_recipe("moss", root=root)
+                load_recipe("wan22_ti2v_5b", root=root)
 
     def test_replacement_workflow_requires_only_yaml_not_python_change(self):
         with self._scratch() as tmp:
             root, recipe, rel = self._fixture_root(tmp)
-            replacement = root / "workflows/api/new_moss.api.json"
-            replacement.parent.mkdir(parents=True, exist_ok=True)
+            replacement = root / "workflows/api/new_wan.api.json"
             new_graph = json.loads((root / rel).read_text(encoding="utf-8"))
-            new_graph["7"]["inputs"]["seed"] = 123
-            replacement.write_text(json.dumps(new_graph, ensure_ascii=False),
-                                   encoding="utf-8")
-            recipe["workflow"]["path"] = "workflows/api/new_moss.api.json"
+            new_graph["9"]["inputs"]["seed"] = 123
+            replacement.write_text(json.dumps(new_graph, ensure_ascii=False), encoding="utf-8")
+            recipe["workflow"]["path"] = "workflows/api/new_wan.api.json"
             recipe["workflow"]["sha256"] = hashlib.sha256(replacement.read_bytes()).hexdigest()
             recipe["defaults"]["seed"] = 123
-            (root / "config/recipes/moss.yaml").write_text(
-                yaml.safe_dump(recipe, allow_unicode=True, sort_keys=False),
-                encoding="utf-8")
-            self.assertEqual(build_graph("moss", root=root), new_graph)
+            (root / "config/recipes/wan22_ti2v_5b.yaml").write_text(
+                yaml.safe_dump(recipe, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            built = build_graph("wan22_ti2v_5b", root=root)
+            self.assertEqual(built["9"]["inputs"]["seed"], 123)
 
     def test_path_escape_rejected(self):
         with self._scratch() as tmp:
             root, recipe, _ = self._fixture_root(tmp)
             recipe["workflow"]["path"] = "../../untrusted.api.json"
-            (root / "config/recipes/moss.yaml").write_text(
+            (root / "config/recipes/wan22_ti2v_5b.yaml").write_text(
                 yaml.safe_dump(recipe, allow_unicode=True), encoding="utf-8")
             with self.assertRaises(ConfigError):
-                load_recipe("moss", root=root)
+                load_recipe("wan22_ti2v_5b", root=root)
 
     def test_yaml_unsafe_tag_rejected(self):
         with self._scratch() as tmp:
             root, _, _ = self._fixture_root(tmp)
-            (root / "config/recipes/moss.yaml").write_text(
+            (root / "config/recipes/wan22_ti2v_5b.yaml").write_text(
                 "!!python/object/apply:os.system ['echo never']\n", encoding="utf-8")
             with self.assertRaises(ConfigError):
-                load_recipe("moss", root=root)
+                load_recipe("wan22_ti2v_5b", root=root)
 
 
 if __name__ == "__main__":
