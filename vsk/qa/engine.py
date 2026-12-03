@@ -188,9 +188,9 @@ def _placements(manifest: dict, base: Path, fps: float) -> list[dict]:
 def viral_audit(video_path, manifest_path=None, out_dir=None, *, ffmpeg: str | None = None, spec: dict | None = None) -> dict:
     """Screen a 30 s vertical film; emits contact_1s.png, frame0.png, pack_zoom_200.png and qa_report.json (HOLD)."""
     import cv2, numpy as np; from ..post.master import ffmpeg_exe
-    s = {"width": 1080, "height": 1920, "fps": 24, "duration_s": 30.0, "static_tail_max_s": 2.5, "pack_scale_max": 1.0, "pack_jitter_max_px": 0.1, "lufs": -14.0, "true_peak_max_db": -1.0, **(spec or {})}
     video, out = Path(video_path), Path(out_dir) if out_dir else Path(video_path).with_name(Path(video_path).stem + "_qa")
     out.mkdir(parents=True, exist_ok=True); manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8")) if manifest_path else {}
+    s = {"width": 1080, "height": 1920, "fps": 24, "duration_s": float(manifest.get("duration", 30.0)), "static_tail_max_s": 2.5, "pack_scale_max": 1.0, "pack_jitter_max_px": 0.1, "lufs": -14.0, "true_peak_max_db": -1.0, **(spec or {})}
     cap = cv2.VideoCapture(str(video)); fps, width, height = cap.get(cv2.CAP_PROP_FPS) or 0.0, int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)); cap.release()
     places = _placements(manifest, Path(manifest_path).parent, fps or s["fps"]) if manifest_path else []
     zoom_at = {}

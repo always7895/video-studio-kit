@@ -1,4 +1,4 @@
-"""Command line: ``doctor``, ``projects``, ``build <project>``, ``qa calibrate-face|viral``, ``post assemble``, ``cloud race``."""
+"""Command line: ``doctor``, ``projects``, ``build``, ``qa``, ``post``, ``cloud``, ``crawl``, ``story``, ``publish``, ``run``."""
 from __future__ import annotations
 import argparse, json, os, sys
 from pathlib import Path
@@ -53,6 +53,31 @@ def _run(args) -> int:
         from .cloud import GPUS, build_race_bundle
         gpus = tuple(g.strip().upper() for g in args.gpus.split(",")) if args.gpus else GPUS
         print(json.dumps(build_race_bundle(_guard_out(args.out, args.root), args.job, args.drive_root, gpus, root=args.root), indent=2))
+    elif args.cmd == "crawl" and args.crawl_cmd == "search":
+        from .crawl import crawl_viral_trends
+        out = _guard_out(args.out, args.root) if args.out else None
+        print(json.dumps(crawl_viral_trends(args.query, platforms=args.platforms.split(","), limit=args.limit, out_path=out), indent=2, ensure_ascii=False))
+    elif args.cmd == "crawl":
+        from .crawl import analyze_viral_video
+        print(json.dumps(analyze_viral_video(args.video), indent=2, ensure_ascii=False))
+    elif args.cmd == "story" and args.story_cmd == "plan":
+        from .pipeline import _load_brief; from .story import generate_storyboard
+        res = generate_storyboard(_load_brief(args.brief), mode=args.mode, out_dir=_guard_out(args.out, args.root))
+        print(json.dumps({"id": res["storyboard"]["id"], "duration": res["storyboard"]["duration"], "shots": len(res["storyboard"]["shots"]), "disposition": "HOLD"}, indent=2))
+    elif args.cmd == "story":
+        from .story import synthesize_dialogue
+        print(json.dumps(synthesize_dialogue(args.storyboard, _guard_out(args.out, args.root)), indent=2, ensure_ascii=False))
+    elif args.cmd == "publish" and args.pub_cmd == "prepare":
+        from .publish import prepare_publish_bundle
+        meta = json.loads(Path(args.meta).read_text(encoding="utf-8"))
+        print(json.dumps(prepare_publish_bundle(args.video, meta, args.platforms.split(","), _guard_out(args.out, args.root), qa_report_path=args.qa), indent=2, ensure_ascii=False))
+    elif args.cmd == "publish":
+        from .publish import execute_publish_bundle
+        print(json.dumps(execute_publish_bundle(args.bundle, execute=args.execute, approved_by=args.approved_by, approval_sha=args.approval_sha), indent=2, ensure_ascii=False))
+    elif args.cmd == "run":
+        from .pipeline import run_viral_pipeline
+        res = run_viral_pipeline(args.brief, _guard_out(args.out, args.root), crawl_query=args.crawl_query, platforms=args.platforms.split(","), clips_dir=args.clips_dir, run_tts=args.tts, run_blender=args.blender)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
     else:
         out_dir = _guard_out(args.out, args.root) if args.out else None
         for name, graph in build_project(args.project, root=args.root).items():
@@ -79,13 +104,23 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("cloud").add_subparsers(dest="cloud_cmd", required=True).add_parser("race")
     r.add_argument("--job", required=True); r.add_argument("--out", required=True)
     r.add_argument("--drive-root", default="/content/drive/MyDrive/vsk"); r.add_argument("--gpus", default=None)
+    cr = sub.add_parser("crawl").add_subparsers(dest="crawl_cmd", required=True)
+    cs = cr.add_parser("search"); cs.add_argument("query"); cs.add_argument("--platforms", default="youtube"); cs.add_argument("--limit", type=int, default=10); cs.add_argument("--out", default=None)
+    cr.add_parser("analyze").add_argument("video")
+    st = sub.add_parser("story").add_subparsers(dest="story_cmd", required=True)
+    sp = st.add_parser("plan"); sp.add_argument("brief"); sp.add_argument("--mode", default="drama", choices=["drama", "sensory"]); sp.add_argument("--out", required=True)
+    st_t = st.add_parser("tts"); st_t.add_argument("storyboard"); st_t.add_argument("--out", required=True)
+    pb = sub.add_parser("publish").add_subparsers(dest="pub_cmd", required=True)
+    pp = pb.add_parser("prepare"); pp.add_argument("video"); pp.add_argument("--meta", required=True); pp.add_argument("--platforms", default="youtube,instagram,tiktok"); pp.add_argument("--out", required=True); pp.add_argument("--qa", default=None)
+    ps = pb.add_parser("send"); ps.add_argument("bundle"); ps.add_argument("--execute", action="store_true"); ps.add_argument("--approved-by", default=None); ps.add_argument("--approval-sha", default=None)
+    rn = sub.add_parser("run"); rn.add_argument("brief"); rn.add_argument("--out", required=True); rn.add_argument("--crawl-query", default=None); rn.add_argument("--platforms", default="youtube,instagram,tiktok"); rn.add_argument("--clips-dir", default=None); rn.add_argument("--tts", action="store_true"); rn.add_argument("--blender", action="store_true")
     args = ap.parse_args(argv)
     for flag, var in ((args.local_config, "VSK_LOCAL_CONFIG"), (args.projects_dir, "VSK_PROJECTS_DIR")):
         if flag:
             os.environ[var] = str(Path(flag).expanduser().absolute())
     try:
         return _run(args)
-    except (ConfigError, FileExistsError, FileNotFoundError, ValueError) as exc:
+    except (ConfigError, FileExistsError, FileNotFoundError, PermissionError, ValueError) as exc:
         print(f"{'config error' if isinstance(exc, ConfigError) else 'error'}: {exc}", file=sys.stderr); return 2
 
 if __name__ == "__main__":

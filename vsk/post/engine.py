@@ -1,6 +1,6 @@
 """30s vertical film assembly (1080x1920, 24fps, 720f): grounded native-pixel packs, safe captions, beat snap & -14 LUFS mix (HOLD)."""
 from __future__ import annotations
-import json, subprocess
+import json, math, subprocess
 from pathlib import Path
 
 W, H, FPS, DURATION = 1080, 1920, 24, 30.0
@@ -126,15 +126,16 @@ def _font(path: str | None, size: int):
 _pop = lambda t: 0.0 if t < 0 else 0.55 + 0.6*t/0.12 if t < 0.12 else 1.15 - 0.15*min(1.0, (t-0.12)/0.13)
 
 def render_kinetic_text(frame_bgr, text: str, t: float, *, kind: str = "pop", font_path: str | None = None, size: int = 88, anchor: float = 0.28):
-    """Punch-pop beat caption or crisp spec plate clamped inside safe margins."""
+    """Punch-pop beat caption, spec plate, bottom subtitle pill, or top hook banner inside safe margins."""
     import numpy as np
     from PIL import Image, ImageDraw
-    if (s := _pop(t) if kind == "pop" else float(t >= 0)) <= 0 or not text: return frame_bgr.copy()
+    is_pop = kind == "pop"
+    if (s := _pop(t) if is_pop else float(t >= 0)) <= 0 or not text: return frame_bgr.copy()
     h, w = frame_bgr.shape[:2]; x0, y0, x1, y1 = safe_box(w, h)
     img, layer = Image.fromarray(np.ascontiguousarray(frame_bgr[..., ::-1])).convert("RGBA"), Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw, px, pad = ImageDraw.Draw(layer), max(8, int(size * s)), 16
     while True:
-        font, stroke, lines = _font(font_path, px), max(2, px // 12) if kind == "pop" else 0, []
+        font, stroke, lines = _font(font_path, px), (max(2, px // 12) if kind in ("pop", "subtitle", "hook_banner") else 0), []
         for para in text.split("\n"):
             sep, cur = (" " if " " in para else ""), ""
             for tok in para.split(" ") if sep else list(para):
@@ -146,10 +147,49 @@ def render_kinetic_text(frame_bgr, text: str, t: float, *, kind: str = "pop", fo
         if px <= 8 or (max(draw.textlength(ln, font=font) for ln in lines) <= x1 - x0 - 2*(pad+stroke) and lh*len(lines) <= y1 - y0 - 2*pad): break
         px = int(px * 0.9)
     top = min(max(int(h * anchor) - lh * len(lines) // 2, y0 + pad), y1 - pad - lh * len(lines))
-    if kind == "spec": draw.rounded_rectangle((x0, top - pad, x1, top + lh * len(lines) + pad), radius=pad, fill=(0, 0, 0, 150))
+    if kind in ("spec", "subtitle", "hook_banner"):
+        fill = (16, 18, 24, 195) if kind == "subtitle" else ((200, 48, 28, 220) if kind == "hook_banner" else (0, 0, 0, 150))
+        draw.rounded_rectangle((x0, top - pad, x1, top + lh * len(lines) + pad), radius=pad, fill=fill)
+        if kind == "subtitle":
+            draw.rectangle((x0 + 6, top - pad + 8, x0 + 12, top + lh * len(lines) + pad - 8), fill=(255, 196, 64, 255))
     for i, line in enumerate(lines):
         draw.text(((w - draw.textlength(line, font=font)) / 2, top + i * lh), line, font=font, fill=(255, 255, 255, 255), stroke_width=stroke, stroke_fill=(0, 0, 0, 255))
     return np.asarray(Image.alpha_composite(img, layer).convert("RGB"))[..., ::-1].copy()
+
+TRANSITIONS = ("cut", "crossfade", "whip_left", "whip_right", "zoom_punch", "flash_white", "luma_wipe", "dip_black")
+
+def apply_transition(prev_bgr, next_bgr, progress: float, kind: str = "cut"):
+    """Blend two 1080x1920 BGR frames across 8 viral editorial transitions."""
+    import cv2, numpy as np
+    p = max(0.0, min(1.0, float(progress)))
+    if kind == "cut": return next_bgr
+    if kind == "crossfade": return cv2.addWeighted(prev_bgr, 1.0 - p, next_bgr, p, 0.0)
+    if kind == "flash_white":
+        return np.clip(cv2.addWeighted(prev_bgr, 1.0 - p, next_bgr, p, 0.0).astype(np.float32) + 210.0 * math.sin(math.pi * p) ** 2, 0, 255).astype(np.uint8)
+    if kind == "dip_black":
+        src, w = (prev_bgr, 1.0 - p * 2.0) if p < 0.5 else (next_bgr, (p - 0.5) * 2.0)
+        return (src.astype(np.float32) * max(0.0, min(1.0, w))).astype(np.uint8)
+    if kind == "zoom_punch":
+        z, (fh, fw) = 1.0 + 0.14 * (p if p < 0.5 else (1.0 - p)), prev_bgr.shape[:2]
+        cw, ch = max(1, int(round(fw / z))), max(1, int(round(fh / z)))
+        x0, y0 = (fw - cw) // 2, (fh - ch) // 2
+        pa = cv2.resize(prev_bgr[y0:y0+ch, x0:x0+cw], (fw, fh), interpolation=cv2.INTER_LINEAR)
+        pb = cv2.resize(next_bgr[y0:y0+ch, x0:x0+cw], (fw, fh), interpolation=cv2.INTER_LINEAR)
+        return cv2.addWeighted(pa, 1.0 - p, pb, p, 0.0)
+    h, w = prev_bgr.shape[:2]
+    if kind == "luma_wipe":
+        x = int(w * (0.5 - 0.5 * math.cos(math.pi * p)))
+        out = prev_bgr.copy(); out[:, :x] = next_bgr[:, :x]; return out
+    sgn = -1 if kind == "whip_left" else 1
+    shift = int(round(sgn * w * p))
+    a = np.roll(prev_bgr, shift, axis=1)
+    b = np.roll(next_bgr, shift - sgn * w, axis=1)
+    k = max(3, int(round(35 * math.sin(math.pi * p))) | 1)
+    ker = np.zeros((k, k), dtype=np.float32); ker[k // 2, :] = 1.0 / k
+    out = a.copy()
+    if sgn > 0: out[:, :min(w, max(0, shift))] = b[:, :min(w, max(0, shift))]
+    else: out[:, max(0, w + shift):] = b[:, max(0, w + shift):]
+    return cv2.filter2D(out, -1, ker)
 
 def apply_reveal(frame_bgr, progress: float, mode: str = "wireframe"):
     """Scanline wipe from Canny blueprint wireframe or matte clay look into photoreal frame."""
@@ -185,6 +225,8 @@ def detect_beats(audio_path, *, start_s: float = 0.0, dur: float = DURATION, ffm
     return peaks
 
 def plan_timeline(manifest: dict, beats: list[float] | None = None) -> list[dict]:
+    dur = float(manifest.get("duration", DURATION))
+    total = round(dur * FPS)
     shots, end = manifest["shots"], manifest.get("endcard")
     end_n = round(float(end["dur"]) * FPS) if end else 0
     if end_n > ENDCARD_MAX: raise ValueError("endcard must be <= 2.5 s (60 frames)")
@@ -193,12 +235,12 @@ def plan_timeline(manifest: dict, beats: list[float] | None = None) -> list[dict
         if float(shot.get("speed", 1.0)) < MIN_SPEED or not 1.0 <= float(shot.get("zoom", 1.0)) <= MAX_ZOOM or not 1.0 <= float(shot.get("zoom_end", shot.get("zoom", 1.0))) <= MAX_ZOOM:
             raise ValueError(f"shot {shot.get('src')}: speed must be >= {MIN_SPEED}x and zoom within 1.0-{MAX_ZOOM}x")
         bounds.append(bounds[-1] + round(float(shot["dur"]) * FPS))
-    if abs(bounds[-1] + end_n - TOTAL) > 1: raise ValueError(f"shots + endcard must total {DURATION}s ({TOTAL}f), got {bounds[-1]+end_n}")
-    bounds[-1] = TOTAL - end_n
+    if abs(bounds[-1] + end_n - total) > 2: raise ValueError(f"shots + endcard must total {dur}s ({total}f), got {bounds[-1]+end_n}")
+    bounds[-1] = total - end_n
     for i in range(1, len(bounds) - 1):
         near = min((round(b * FPS) for b in beats or []), key=lambda f: abs(f - bounds[i]), default=None)
         if near is not None and abs(near - bounds[i]) <= 6 and bounds[i-1] + MIN_SHOT <= near <= bounds[i+1] - MIN_SHOT: bounds[i] = near
-    return [{**s, "start": a, "end": b} for s, a, b in zip(shots, bounds, bounds[1:])] + ([{**end, "endcard": True, "start": TOTAL-end_n, "end": TOTAL}] if end else [])
+    return [{**s, "start": a, "end": b} for s, a, b in zip(shots, bounds, bounds[1:])] + ([{**end, "endcard": True, "start": total-end_n, "end": total}] if end else [])
 
 def _fit(frame, zoom: float = 1.0, crop_x: float = 0.0, crop_y: float = 0.0):
     import cv2
@@ -236,18 +278,44 @@ def _segment_frames(seg: dict, base: Path):
             yield _fit(frame, z, float(seg.get("crop_x", 0.0)), float(seg.get("crop_y", 0.0)))
     finally: cap.release()
 
-def _mix(audio: dict, base: Path, offset: int) -> tuple[list[str], str] | None:
-    tracks = ([{"path": audio["bgm"], "at": 0.0, "gain_db": audio.get("bgm_gain_db", 0.0), "_bgm": True, **({"in": audio["bgm_in"], "dur": audio.get("bgm_dur", DURATION)} if "bgm_in" in audio else {})}] if audio.get("bgm") else [])
-    tracks += [f if isinstance(f, dict) else {"path": f, "at": 0.0} for f in audio.get("foley", [])]
+def _mix(audio: dict, base: Path, offset: int, total_dur: float = DURATION) -> tuple[list[str], str] | None:
+    bgm_in = [{"path": audio["bgm"], "at": 0.0, "gain_db": audio.get("bgm_gain_db", 0.0), "_bgm": True, **({"in": audio["bgm_in"], "dur": audio.get("bgm_dur", total_dur)} if "bgm_in" in audio else {})}] if audio.get("bgm") else []
+    foleys = [{**f, "_foley": True} if isinstance(f, dict) else {"path": f, "at": 0.0, "_foley": True} for f in audio.get("foley", [])]
+    voices = [{**(v if isinstance(v, dict) else {"path": v}), "_voice": True} for v in audio.get("voice", [])]
+    tracks = bgm_in + foleys + voices
     if not tracks: return None
-    parts = []
+    parts, bgm_lbl, other_lbls, voice_lbls = [], None, [], []
+    fade_st = max(0.5, round(total_dur - 0.85, 2))
     for i, t in enumerate(tracks):
-        dur = float(t.get("dur", DURATION))
+        dur = float(t.get("dur", total_dur))
         trim = f"atrim={t.get('in',0.0)}:{t.get('in',0.0)+dur},asetpts=PTS-STARTPTS," if "dur" in t or "in" in t else ""
-        fade = "afade=t=in:st=0:d=0.10,afade=t=out:st=29.15:d=0.85," if t.get("_bgm") else f"highpass=f=45,afade=t=in:st=0:d={min(0.05,dur*0.2):.3f},afade=t=out:st={max(0.0,dur-min(0.07,dur*0.25)):.3f}:d={min(0.07,dur*0.25):.3f},"
+        if t.get("_bgm"):
+            fade = f"afade=t=in:st=0:d=0.10,afade=t=out:st={fade_st:.2f}:d=0.85,"
+            bgm_lbl = f"[a{i}]"
+        elif t.get("_voice"):
+            fade = f"highpass=f=80,dynaudnorm=f=150:g=11,afade=t=in:st=0:d=0.02,afade=t=out:st={max(0.0,dur-0.04):.3f}:d=0.04,"
+            voice_lbls.append(f"[a{i}]")
+        else:
+            fade = f"highpass=f=45,afade=t=in:st=0:d={min(0.05,dur*0.2):.3f},afade=t=out:st={max(0.0,dur-min(0.07,dur*0.25)):.3f}:d={min(0.07,dur*0.25):.3f},"
+            other_lbls.append(f"[a{i}]")
         parts.append(f"[{offset+i}:a]{trim}{fade}adelay={int(t.get('at',0)*1000)}:all=1,volume={t.get('gain_db',0.0)}dB[a{i}]")
-    amix = "".join(f"[a{i}]" for i in range(len(tracks))) + f"amix=inputs={len(tracks)}:normalize=0:duration=longest"
-    return [arg for t in tracks for arg in ("-i", str(_under(base, t["path"])))], ";".join(parts) + f";{amix},apad,atrim=0:{DURATION},alimiter=limit=0.50:attack=2:release=40:level=false"
+    mix_inputs = list(other_lbls)
+    if voice_lbls:
+        vbus = voice_lbls[0] if len(voice_lbls) == 1 else f"{''.join(voice_lbls)}amix=inputs={len(voice_lbls)}:normalize=0:duration=longest[vbus]"
+        if len(voice_lbls) > 1:
+            parts.append(vbus); vsrc = "[vbus]"
+        else:
+            vsrc = vbus
+        if bgm_lbl:
+            parts.append(f"{vsrc}asplit[vplay][vkey]")
+            parts.append(f"{bgm_lbl}[vkey]sidechaincompress=threshold=0.02:ratio=6:attack=15:release=250:makeup=1[bgduck]")
+            mix_inputs = ["[bgduck]"] + mix_inputs + ["[vplay]"]
+        else:
+            mix_inputs.append(vsrc)
+    elif bgm_lbl:
+        mix_inputs = [bgm_lbl] + mix_inputs
+    amix = "".join(mix_inputs) + f"amix=inputs={len(mix_inputs)}:normalize=0:duration=longest"
+    return [arg for t in tracks for arg in ("-i", str(_under(base, t["path"])))], ";".join(parts) + f";{amix},apad,atrim=0:{total_dur},alimiter=limit=0.50:attack=2:release=40:level=false"
 
 def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, preset: str = "medium") -> dict:
     from ..qa.engine import _imread
@@ -255,38 +323,52 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
     manifest_path, out = Path(manifest_path), Path(out_mp4)
     if out.exists(): raise FileExistsError(out)
     manifest, base = json.loads(manifest_path.read_text(encoding="utf-8")), manifest_path.parent
+    total_dur = float(manifest.get("duration", DURATION)); total_frames = round(total_dur * FPS)
     exe, audio = ffmpeg or ffmpeg_exe(), manifest.get("audio", {})
-    beats = detect_beats(_under(base, audio["bgm"]), start_s=float(audio.get("bgm_in", 0.0)), dur=float(audio.get("bgm_dur", DURATION)), ffmpeg=exe) if manifest.get("beat_snap") and audio.get("bgm") else []
+    beats = detect_beats(_under(base, audio["bgm"]), start_s=float(audio.get("bgm_in", 0.0)), dur=float(audio.get("bgm_dur", total_dur)), ffmpeg=exe) if manifest.get("beat_snap") and audio.get("bgm") else []
     plan, placements, tmp = plan_timeline(manifest, beats), [], out.with_name(out.stem + ".video.tmp.mp4")
+    seg_imgs: list[list] = []
+    for seg in plan:
+        pack, layers = seg.get("pack"), None
+        if pack:
+            bg_ref = _fit(_imread(_under(base, seg["image"]))) if seg.get("endcard") and seg.get("image") else (H, W)
+            layers = pack_layers(bg_ref, _imread(_under(base, pack["path"]), -1), pack["box"], pack.get("shadow_alpha", 0.58), tuple(pack.get("key_dir", (0.4, -0.6))), float(pack.get("reflect_alpha", 0.14)))
+            placements.append({k: layers[k] for k in ("box", "scale", "jitter_px")} | {"path": pack["path"], "frame": (seg["start"]+seg["end"])//2, "frames": [seg["start"], seg["end"]]})
+        texts = seg.get("text") or []
+        rev, rev_s = seg.get("reveal"), min(float(seg.get("reveal_s", 0.45)), max(0.1, (seg["end"] - seg["start"]) / FPS))
+        frames = []
+        for k, frame in enumerate(_segment_frames(seg, base)):
+            if rev and (k / FPS) < rev_s: frame = apply_reveal(frame, (k + 0.5) / (rev_s * FPS), rev)
+            p = min(1.0, (k + 1) / 12.0); e = 1.0 - (1.0 - p) ** 3
+            frame = apply_layers(frame, layers, min(1.0, p * 2.2), -int(round(20 * (1.0 - e))), e ** 1.4) if layers else frame
+            for t in texts if isinstance(texts, list) else [texts]:
+                if t.get("until") is None or (k / FPS) <= float(t["until"]):
+                    frame = render_kinetic_text(frame, t["text"], k / FPS - float(t.get("at", 0.0)), kind=t.get("kind", "pop"), font_path=manifest.get("font"), size=t.get("size", 88), anchor=t.get("anchor", 0.28))
+            frames.append(frame)
+        seg_imgs.append(frames)
+    for idx in range(1, len(plan)):
+        seg, prev_s = plan[idx], plan[idx - 1]
+        kind = "cut" if (seg.get("pack") or prev_s.get("pack")) else seg.get("transition", "cut")
+        tf = min(int(seg.get("transition_frames", 5)), len(seg_imgs[idx - 1]), len(seg_imgs[idx]))
+        if kind != "cut" and tf >= 2:
+            for ti in range(tf):
+                seg_imgs[idx][ti] = apply_transition(seg_imgs[idx - 1][-tf + ti], seg_imgs[idx][ti], (ti + 1) / (tf + 1), kind)
     enc = subprocess.Popen([exe, "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}",
                             "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", preset, "-crf", "19", "-pix_fmt", "yuv420p", str(tmp)], stdin=subprocess.PIPE)
     try:
-        for seg in plan:
-            pack, layers = seg.get("pack"), None
-            if pack:
-                bg_ref = _fit(_imread(_under(base, seg["image"]))) if seg.get("endcard") and seg.get("image") else (H, W)
-                layers = pack_layers(bg_ref, _imread(_under(base, pack["path"]), -1), pack["box"], pack.get("shadow_alpha", 0.58), tuple(pack.get("key_dir", (0.4, -0.6))), float(pack.get("reflect_alpha", 0.14)))
-                placements.append({k: layers[k] for k in ("box", "scale", "jitter_px")} | {"path": pack["path"], "frame": (seg["start"]+seg["end"])//2, "frames": [seg["start"], seg["end"]]})
-            texts = seg.get("text") or []
-            rev, rev_s = seg.get("reveal"), min(float(seg.get("reveal_s", 0.45)), max(0.1, (seg["end"] - seg["start"]) / FPS))
-            for k, frame in enumerate(_segment_frames(seg, base)):
-                if rev and (k / FPS) < rev_s: frame = apply_reveal(frame, (k + 0.5) / (rev_s * FPS), rev)
-                p = min(1.0, (k + 1) / 12.0); e = 1.0 - (1.0 - p) ** 3
-                frame = apply_layers(frame, layers, min(1.0, p * 2.2), -int(round(20 * (1.0 - e))), e ** 1.4) if layers else frame
-                for t in texts if isinstance(texts, list) else [texts]:
-                    frame = render_kinetic_text(frame, t["text"], k / FPS - float(t.get("at", 0.0)), kind=t.get("kind", "pop"), font_path=manifest.get("font"), size=t.get("size", 88), anchor=t.get("anchor", 0.28))
-                enc.stdin.write(frame.tobytes())
+        for frames in seg_imgs:
+            for frame in frames: enc.stdin.write(frame.tobytes())
     finally:
         enc.stdin.close()
         if enc.wait() != 0: raise RuntimeError("ffmpeg video encode failed")
-    measured, mix = None, _mix(audio, base, 1)
+    measured, mix = None, _mix(audio, base, 1, total_dur)
     if mix:
-        i0, f0 = _mix(audio, base, 0)
+        i0, f0 = _mix(audio, base, 0, total_dur)
         measured = parse_measurement(subprocess.run([exe, "-hide_banner", "-nostdin", *i0, "-filter_complex", f0 + "," + _filter(LUFS, TRUE_PEAK, 11.0), "-f", "null", "-"], capture_output=True, text=True).stderr)
         tail = ["-filter_complex", f"{mix[1]},{_filter(LUFS, TRUE_PEAK, 11.0, measured)},aresample=48000,alimiter=limit=0.80:attack=2:release=40:level=false[aout]", "-map", "0:v", "-map", "[aout]", "-c:a", "aac", "-b:a", "256k", "-ar", "48000"]
-    subprocess.run([exe, "-hide_banner", "-nostdin", "-loglevel", "error", "-n", "-i", str(tmp), *(mix[0] if mix else []), *(tail if mix else []), "-c:v", "copy", "-t", str(DURATION), "-movflags", "+faststart", str(out)], check=True)
+    subprocess.run([exe, "-hide_banner", "-nostdin", "-loglevel", "error", "-n", "-i", str(tmp), *(mix[0] if mix else []), *(tail if mix else []), "-c:v", "copy", "-t", str(total_dur), "-movflags", "+faststart", str(out)], check=True)
     tmp.unlink(missing_ok=True)
-    report = {"output": out.name, "width": W, "height": H, "fps": FPS, "frames": TOTAL, "beats_used": bool(beats),
+    report = {"output": out.name, "width": W, "height": H, "fps": FPS, "frames": total_frames, "duration_s": total_dur, "beats_used": bool(beats),
               "shots": [{k: v for k, v in s.items() if k != "text"} for s in plan if not s.get("endcard")],
               "endcard": next((s for s in plan if s.get("endcard")), None), "placements": placements, "loudness_measured": measured, "audio": "mixed" if mix else "none", "disposition": "HOLD"}
     out.with_suffix(".assembly.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")

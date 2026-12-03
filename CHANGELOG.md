@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.0
+
+### Added
+- `vsk.crawl`: compliant multi-platform public trend querying (`yt-dlp` / oEmbed) and real-frame viral metric scoring (`analyze_viral_video`, `recommend_blueprint`).
+- `vsk.story`: automated sensory & conversion-drama storyboard compiler (`generate_storyboard`), deterministic `compliance_scan`, CPU Blender Workbench blockout script generator, and locked per-speaker `edge-tts` dialogue mixer (`synthesize_dialogue`).
+- `vsk.post.engine`: flexible film duration support (`duration` in manifest), 8 viral transitions (`apply_transition`), `subtitle` / `hook_banner` caption styles, timed `until` caption bounds, and ffmpeg `sidechaincompress` voice-over-BGM ducking.
+- `vsk.publish`: 6-platform publish bundle builder (`youtube`, `instagram`, `tiktok`, `line_voom`, `x`, `threads`) with QA/compliance preflight, cover extraction, attribution locking, and SHA-256 `HOLD` gate blocking unapproved live uploads.
+- `vsk.pipeline`: one-command `vsk run` orchestrator tying crawl, story, TTS, Blender blockout, Colab race / assembly, QA, and HOLD publish bundling.
+- Optional `[viral]` dependency group in `pyproject.toml`.
+
 ## 0.2.0
 
 ### Breaking

@@ -1,2 +1,2 @@
-"""video-studio-kit: config-driven ComfyUI video production kit (local and Colab), advisory QA, HOLD by default."""
-__version__ = "1.0.0"
+"""video-studio-kit: end-to-end viral video automation suite (crawl, story, cloud race, post transitions, publish, HOLD)."""
+__version__ = "2.0.0"

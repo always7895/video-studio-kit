@@ -1,17 +1,18 @@
-# video-studio-kit v1.0.0
+# video-studio-kit v2.0.0
 
-Config-driven studio toolkit for pinned ComfyUI graphs, 5-GPU Colab racing with adaptive fallback and cloud RelayVSR x2 upscaling, 9:16 post-production assembly, and advisory QA (`HOLD`).
+End-to-end short-video automation kit for compliant multi-platform trend crawling, automated storyboard + Edge-TTS + CPU Blender blockout, 5-GPU Colab racing with RelayVSR x2 upscaling, 9:16 transitions & ducked voice mixing, and SHA-gated multi-platform publishing (`HOLD`).
 
 ## Key Capabilities
-- **Pinned Offline Configuration (`vsk.core`)**: `vsk doctor`, `vsk projects`, and `vsk build <project>` materialize and SHA-256 verify ComfyUI API graphs (`wan22_ti2v_5b`, `pika_h3`, `pika_h3_fl2va`, `ltx25_distilled`, `relayvsr_x2`) pinned to ComfyUI `v0.47.0` without contacting any service.
-- **Colab Pro+ 5-GPU Race (`vsk cloud race`)**: emits a self-contained bundle + Colab notebook targeting `H100`, `G4`, `A100`, `L4`, and `T4` simultaneously. First runtime to win the atomic Drive lock renders the batch (`T4`/`L4` adapt cleanly to Wan 2.2 TI2V 5B with chunked RelayVSR x2 + Real-ESRGAN fallback); losers exit cleanly.
-- **Viral 9:16 Assembly (`vsk post assemble`)**: composes 1080x1920 24 fps 30 s films from a JSON manifest with grounded native-pixel pack overlays (`scale <= 1.0`, `0.00 px` jitter, rim light + dual-layer AO/cast shadow), safe-margin kinetic text, optional `librosa` beat snapping, real BGM + foley mastered to `-14 LUFS`, and a `<= 2.5 s` endcard.
-- **Advisory QA (`vsk qa viral`, `vsk qa calibrate-face`)**: screens format, cuts, reused segments, frame-0 energy, static tails, pack scale/jitter, loudness, and spectral anti-synthesis signals; exports contact sheets and always marks outputs `HOLD` for human review.
+- **Multi-Platform Trend Crawler & Analyzer (`vsk.crawl`)**: `vsk crawl search` and `vsk crawl analyze` gather public metadata (`yt-dlp` / oEmbed without bypassing logins or CAPTCHAs), measure real frame-0 energy, cut cadence, BPM, and distill a 100-point viral blueprint.
+- **Automated Storyboard, Blender Blockout & TTS (`vsk.story`)**: `vsk story plan|tts` compiles compliant 30s sensory or 45-60s conversion-drama storyboards, enforces forbidden/unknown scans, emits CPU Blender Workbench scripts, and synthesizes locked per-speaker voice tracks with dynamic bottom subtitles.
+- **Pinned Offline Graphs & 5-GPU Colab Race (`vsk.core`, `vsk.cloud`)**: `vsk doctor`, `vsk build <project>`, and `vsk cloud race` emit pinned ComfyUI `v0.47.0` graphs and 5-GPU (`H100`/`G4`/`A100`/`L4`/`T4`) race notebooks.
+- **Editorial 9:16 Assembly (`vsk.post.engine`)**: flexible duration (`30s` / `45s` / `60s`), 8 editorial transitions (`whip_left`, `whip_right`, `zoom_punch`, `flash_white`, `luma_wipe`, `crossfade`, `dip_black`, `cut`), grounded native-pixel pack overlays (`scale <= 1.0`, `0.00 px` jitter), and sidechain-ducked BGM + voice mastered to `-14 LUFS`.
+- **QA & SHA-Gated Publishing (`vsk.qa`, `vsk.publish`, `vsk.pipeline`)**: `vsk qa viral`, `vsk publish prepare|send`, and one-shot `vsk run` produce `HOLD` bundles for YouTube Shorts, Instagram Reels, TikTok, LINE VOOM, X, and Threads. Live upload refuses unless explicit approval matches exact file SHA-256.
 
 ## Quick Start
 ```bash
-pip install -e .[qa,post,test]
+pip install -e .[qa,post,viral,test]
 pytest -q
 python -m vsk doctor
-python setup/download_models.py --dry-run
+python -m vsk run brief.yaml --out /tmp/vsk_out --tts
 ```
