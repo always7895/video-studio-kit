@@ -1,0 +1,216 @@
+"""Deterministic property-based and adversarial counterexample proofs for INV-01 through INV-12."""
+from __future__ import annotations
+
+import math
+import random
+import shutil
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from vsk.invariants import (
+    check_bgm_o1_continuity,
+    check_compliance_nfkc,
+    check_drama_continuity,
+    check_early_and_mid_product,
+    check_native_scale,
+    check_pack_3d_grounding,
+    check_pack_measured_shift,
+    check_pack_ring_halo,
+    check_pack_sharpness_ratio,
+    check_public_repo_privacy,
+    nfkc_normalize,
+)
+from vsk.pack3d import pack3d_fast_passes, relight_pack_3d
+from vsk.post.engine import TRANSITIONS, apply_transition
+from vsk.qa.cuts import detect_cuts, frame_diffs, freeze_runs, in_shot_jumps
+from vsk.qa.dup import is_half_rate
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _make_textured_table(rng: random.Random, h: int = 360, w: int = 240, base: int = 125) -> np.ndarray:
+    nr = np.random.default_rng(rng.randint(1, 99999))
+    tex = nr.normal(base, 14.0, (h, w, 3))
+    bg = cv2.GaussianBlur(np.clip(tex, 15, 235).astype(np.uint8), (0, 0), 1.4)
+    return bg
+
+
+def _make_pack_rgba(rng: random.Random, w: int = 96, h: int = 136) -> np.ndarray:
+    im = np.zeros((h, w, 4), dtype=np.uint8)
+    col = (rng.randint(40, 210), rng.randint(40, 210), rng.randint(40, 210), 255)
+    im[4 : h - 4, 4 : w - 4] = col
+    cv2.putText(im, "BRAND", (10, h // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (20, 20, 20, 255), 2, cv2.LINE_AA)
+    return im
+
+
+def _write_pcm_wav(path: Path, samples: np.ndarray, sr: int = 16000) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pcm = (np.clip(samples, -1.0, 1.0) * 28000.0).astype(np.int16)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm.tobytes())
+
+
+class InvariantPropertyProofTests(unittest.TestCase):
+    def test_inv01_native_scale_property_50_trials(self):
+        rng = random.Random(202601)
+        for _ in range(50):
+            sw, sh = rng.randint(360, 800), rng.randint(460, 960)
+            s = rng.uniform(0.55, 1.0)
+            bw, bh = int(sw * s), int(sh * s)
+            self.assertTrue(check_native_scale((sw, sh), (10, 10, bw, bh))["ok"])
+            # Counterexample: upscaled box > 1.0 must ALWAYS fail
+            bad_w = sw + rng.randint(2, 60)
+            self.assertFalse(check_native_scale((sw, sh), (10, 10, bad_w, bh))["ok"])
+            # Counterexample C6: sub-350px cutout must fail even at scale <= 1.0
+            self.assertFalse(check_native_scale((330, 480), (10, 10, 300, 440))["ok"])
+
+    def test_inv02_pack_measured_shift_rejects_dy_slide_counterexample(self):
+        rng = random.Random(202602)
+        for trial in range(15):
+            bg = _make_textured_table(rng)
+            pk = _make_pack_rgba(rng)
+            box = (70, 140, 88, 124)
+            passes = pack3d_fast_passes(bg, pk, box)
+            locked = [relight_pack_3d(bg, passes, bg_ref_bgr=bg, grain_seed=100 + trial) for _ in range(8)]
+            res_ok = check_pack_measured_shift(locked, box, max_shift_px=0.30)
+            self.assertTrue(res_ok["ok"], f"Locked 3D shifted unexpectedly: {res_ok}")
+            # Reproduce Counterexample C2: dy = -20px animated slide must fail even if metadata lies
+            slid = []
+            for k in range(8):
+                sh_box = (box[0], box[1] - (8 - k) * 2, box[2], box[3])
+                p2 = pack3d_fast_passes(bg, pk, sh_box)
+                slid.append(relight_pack_3d(bg, p2, bg_ref_bgr=bg))
+            res_bad = check_pack_measured_shift(slid, (box[0], box[1] - 18, box[2], box[3] + 20), max_shift_px=0.30)
+            self.assertFalse(res_bad["ok"], f"Slide counterexample escaped: {res_bad}")
+
+    def test_inv03_ring_halo_detector_rejects_bright_12px_fringe(self):
+        bg = np.full((320, 240, 3), 38, dtype=np.uint8)
+        pk = np.zeros((120, 80, 4), dtype=np.uint8)
+        pk[8:112, 8:72] = (50, 110, 75, 255)
+        box = (80, 100, 80, 120)
+        passes = pack3d_fast_passes(bg, pk, box, shadow_alpha=0.55)
+        alpha_full = passes["pack_rgba"][..., 3]
+        clean = [relight_pack_3d(bg, passes, bg_ref_bgr=bg, match_sharpness=False) for _ in range(5)]
+        self.assertTrue(check_pack_ring_halo(clean, alpha_full)["ok"])
+        # Inject bright 4px x 48px exterior fringe strip inside the 12px ring across 4 frames
+        halos = []
+        for fr in clean:
+            bad = fr.copy()
+            bad[110:158, 82:86] = (240, 240, 240)
+            halos.append(bad)
+        res_halo = check_pack_ring_halo(halos, alpha_full)
+        self.assertFalse(res_halo["ok"], f"Injected white fringe escaped INV-03: {res_halo}")
+
+    def test_inv04_sharpness_and_inv05_3d_grounding_property_trials(self):
+        rng = random.Random(202604)
+        for _ in range(20):
+            bg = _make_textured_table(rng, base=140)
+            pk = _make_pack_rgba(rng)
+            box = (72, 130, 88, 124)
+            passes = pack3d_fast_passes(bg, pk, box, form_factor="stand_pouch", key_dir=(0.6, -0.5), shadow_alpha=0.68)
+            comp = relight_pack_3d(bg, passes, bg_ref_bgr=bg)
+            g = check_pack_3d_grounding(comp, box, key_dir=(0.6, -0.5), pack_meta=passes["meta"])
+            self.assertTrue(g["ok"], f"Grounded 3D failed INV-05: {g}")
+            # Counterexample C1: flat 2d_sticker provenance with zero shadow must fail INV-05
+            flat = bg.copy()
+            flat[130:254, 72:160] = cv2.resize(pk[..., :3], (88, 124))
+            g_bad = check_pack_3d_grounding(flat, box, key_dir=(0.6, -0.5), pack_meta={"mode": "2d_sticker"})
+            self.assertFalse(g_bad["ok"])
+            # Counterexample C3: razor-sharp grid texture over blurred tabletop -> high ratio caught
+            blur_bg = cv2.GaussianBlur(bg, (0, 0), 4.0)
+            sharp_sticker = blur_bg.copy()
+            pat = np.indices((124, 88)).sum(axis=0) % 2 * 200
+            sharp_sticker[130:254, 72:160] = np.stack([pat, pat, pat], axis=-1).astype(np.uint8)
+            sh_bad = check_pack_sharpness_ratio(sharp_sticker, box, max_ratio=3.0)
+            self.assertFalse(sh_bad["ok"], f"Sharp sticker over blurry table escaped INV-04: {sh_bad}")
+
+    def test_inv06_o1_bgm_continuity_rejects_dropouts(self):
+        exe = shutil.which("ffmpeg")
+        if not exe:
+            self.skipTest("ffmpeg required for INV-06 PCM check")
+        sr = 16000
+        t = np.arange(sr * 5, dtype=np.float32) / sr
+        steady = 0.25 * (np.sin(2 * math.pi * 220 * t) + 0.5 * np.sin(2 * math.pi * 330 * t))
+        with tempfile.TemporaryDirectory() as d:
+            ok_wav, drop_wav = Path(d) / "ok.wav", Path(d) / "drop.wav"
+            _write_pcm_wav(ok_wav, steady, sr)
+            self.assertTrue(check_bgm_o1_continuity(ok_wav, ffmpeg=exe)["ok"])
+            gapped = steady.copy()
+            gapped[int(sr * 2.0) : int(sr * 2.35)] *= 0.08  # > 20 dB drop
+            _write_pcm_wav(drop_wav, gapped, sr)
+            res = check_bgm_o1_continuity(drop_wav, ffmpeg=exe)
+            self.assertFalse(res["ok"], f"O-1 dropout escaped INV-06: {res}")
+
+    def test_inv07_early_product_and_inv08_transitions_cuts(self):
+        bad_man = {"duration": 30.0, "shots": [{"id": f"S{i:02d}", "dur": 2.8} for i in range(1, 11)], "endcard": {"dur": 2.0, "pack": {"box": [0, 0, 100, 100]}}}
+        self.assertFalse(check_early_and_mid_product(bad_man)["ok"])  # Counterexample C4: endcard-only
+        good_man = {
+            "duration": 30.0,
+            "shots": [
+                {"id": "S01", "dur": 1.6},
+                {"id": "S02", "dur": 2.4, "product_in_shot": True},
+                {"id": "S03", "dur": 3.0},
+                {"id": "S04", "dur": 3.0},
+                {"id": "S05", "dur": 3.0},
+                {"id": "S06", "dur": 3.0, "product_in_shot": True},
+                {"id": "S07", "dur": 3.0},
+                {"id": "S08", "dur": 3.0},
+                {"id": "S09", "dur": 3.0},
+                {"id": "S10", "dur": 2.8},
+            ],
+            "endcard": {"dur": 2.2, "pack": {"box": [0, 0, 100, 100]}},
+        }
+        self.assertTrue(check_early_and_mid_product(good_man)["ok"])
+
+        # Counterexample C5: verify multi-frame transitions (whip/flash/zoom) are detected cleanly
+        rng = np.random.default_rng(99)
+        s_a = np.full((170, 96, 3), 25, dtype=np.float32)
+        cv2.rectangle(s_a, (10, 20), (50, 120), (200, 80, 40), -1)
+        s_b = np.full((170, 96, 3), 210, dtype=np.float32)
+        cv2.circle(s_b, (60, 100), 26, (20, 40, 180), -1)
+        for kind in TRANSITIONS:
+            seq = [s_a.astype(np.uint8) for _ in range(20)]
+            tr = [apply_transition(s_a.astype(np.uint8), s_b.astype(np.uint8), (k + 1) / 6.0, kind) for k in range(5)]
+            seq.extend(tr)
+            seq.extend([s_b.astype(np.uint8) for _ in range(20)])
+            grays = [cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(np.float32) for f in seq]
+            cuts = detect_cuts(frame_diffs(grays))
+            self.assertGreaterEqual(len(cuts), 1, f"Transition {kind} missed by detect_cuts")
+        self.assertTrue(is_half_rate([0.1, 14.0] * 10))
+        self.assertEqual(freeze_runs([6.0, 0.05, 0.02, 0.01, 6.0]), [(1, 4)])
+        self.assertEqual(in_shot_jumps([1.0] * 8 + [35.0] + [1.0] * 8, cuts=[]), [8])
+
+    def test_inv10_privacy_inv11_nfkc_and_inv12_drama_continuity(self):
+        self.assertEqual(nfkc_normalize("　減\u200b　肥　＄１９９ "), "減肥$199")
+        self.assertFalse(check_compliance_nfkc({"hook": "全 館 減　肥 ＄99"}, ["減肥", "$"])["ok"])
+        self.assertTrue(check_compliance_nfkc({"hook": "午後濃醇茶香"}, ["減肥", "$"])["ok"])
+        # Private strings must NEVER leak into public repo
+        priv = check_public_repo_privacy(ROOT, ["D:/AI_Projects/3" + "5", "C:/Us" + "ers/"])
+        self.assertTrue(priv["ok"], f"Private path leaked into repo: {priv['hits']}")
+        # Counterexample C8: solo talking head + hawking slogan must fail INV-12
+        bad_sb = {
+            "why_buy": "",
+            "shots": [
+                {"id": "S01", "dur": 3.0, "camera_framing": "front_solo", "dialogue": {"speaker": "C01", "line": "官網搜 直接囤！"}},
+                {"id": "S02", "dur": 5.0, "camera_framing": "front_solo", "dialogue": {"speaker": "C02", "line": "買兩袋！"}},
+            ],
+        }
+        self.assertFalse(check_drama_continuity(bad_sb)["ok"])
+        good_sb = {
+            "why_buy": "Clean taste reversal in sunlit office leading to organic link request",
+            "shots": [
+                {"id": "S01", "dur": 2.8, "camera_framing": "ots_back_vo", "dialogue": {"speaker": "C02", "line": "Wait, is that red wine in a meeting?"}},
+                {"id": "S02", "dur": 4.0, "camera_framing": "ots_back_vo", "dialogue": {"speaker": "C01", "line": "It is ruby collagen sparkling drink."}},
+                {"id": "S06", "dur": 3.0, "camera_framing": "hero_3d"},
+                {"id": "S09", "dur": 4.5, "camera_framing": "two_shot_side", "dialogue": {"speaker": "C02", "line": "Smooth like pomegranate, send me the link!"}},
+            ],
+        }
+        self.assertTrue(check_drama_continuity(good_sb)["ok"])

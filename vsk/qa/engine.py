@@ -109,8 +109,30 @@ def frame_diffs(frames: Sequence) -> list[float]:
     return [float(np.abs(np.asarray(frames[i], np.float32) - np.asarray(frames[i - 1], np.float32)).mean()) for i in range(1, len(frames))]
 
 def detect_cuts(diffs: Sequence[float], ratio: float = 6.0, floor: float = 12.0) -> list[int]:
-    import numpy as np; d = np.asarray(diffs, dtype=np.float64)
-    return [i for i, v in enumerate(d) if v > floor and v > ratio * max(float(np.median(np.delete(d[max(0, i-6):min(len(d), i+7)], i-max(0, i-6)))) if len(d) > 1 else 0.0, 1e-6)]
+    """Detect single-frame cuts and multi-frame editorial transitions without false duplicate hits."""
+    import numpy as np
+    d = np.asarray(diffs, dtype=np.float64)
+    if d.size == 0:
+        return []
+    n = len(d)
+    scores = np.zeros(n, dtype=np.float64)
+    for i in range(n):
+        lo, hi = max(0, i - 18), min(n, i + 19)
+        left, right = d[lo : max(lo, i - 3)], d[min(hi, i + 4) : hi]
+        base_win = np.concatenate([left, right]) if (left.size + right.size) >= 3 else np.delete(d[max(0, i - 6) : min(n, i + 7)], i - max(0, i - 6))
+        med = max(float(np.median(base_win)) if base_win.size else 0.0, 1e-6)
+        v = float(d[i])
+        if v > floor and v > ratio * med:
+            scores[i] = v
+        elif i >= 1 and i + 2 < n:
+            c3 = float(np.mean(d[i - 1 : i + 2]))
+            if c3 > floor * 0.65 and c3 > (ratio * 0.55) * med and float(d[i]) >= float(d[i - 1]) and float(d[i]) >= float(d[i + 1]):
+                scores[i] = c3
+    picked: list[int] = []
+    for i in sorted((idx for idx in range(n) if scores[idx] > 0), key=lambda idx: -scores[idx]):
+        if all(abs(i - p) >= 6 for p in picked):
+            picked.append(i)
+    return sorted(picked)
 
 def freeze_runs(diffs: Sequence[float], eps: float = 0.3, min_len: int = 3) -> list[tuple[int, int]]:
     runs, start = [], None
@@ -204,6 +226,19 @@ def viral_audit(video_path, manifest_path=None, out_dir=None, *, ffmpeg: str | N
         for idx, p in enumerate(zoom_at.get(i, [])):
             key = "pack" if not zooms and idx == 0 else f"pack_{len(zooms)}"
             x, y, w, h = (int(v) for v in p["box"]); zooms[key] = cv2.resize(bgr[max(0, y-20):y+h+20, max(0, x-20):x+w+20], None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
+    # Real pixel-level pack shift & sharpness verification inside encoded MP4 frames
+    if places and s["width"] == width and s["height"] == height:
+        from ..invariants import check_pack_measured_shift, check_pack_sharpness_ratio
+        base_m = Path(manifest_path).parent if manifest_path else video.parent
+        for p in places:
+            seg_st = int((p.get("frames") or [max(0, int(p.get("frame", 0)) - 12)])[0])
+            cap2 = cv2.VideoCapture(str(video)); cap2.set(cv2.CAP_PROP_POS_FRAMES, seg_st)
+            seg_fr = [fr for _ in range(15) if (got := cap2.read())[0] and (fr := got[1]) is not None]
+            cap2.release()
+            if seg_fr:
+                sh_r = check_pack_measured_shift(seg_fr, p["box"])
+                p["jitter_px"] = sh_r["max_shift_px"]
+                p["sharpness_ratio"] = check_pack_sharpness_ratio(seg_fr[min(len(seg_fr)//2, 7)], p["box"])["ratio"]
     diffs = frame_diffs(grays); cuts = detect_cuts(diffs); bounds = [0] + [c + 1 for c in cuts] + [len(grays)]
     samples = [hashes[a:b][::max(1, (b - a) // 8)] for a, b in zip(bounds, bounds[1:])]
     reused = [[i, j] for i, j in combinations(range(len(samples)), 2) if samples[i] and sum(any((h ^ q).bit_count() <= 6 for q in samples[j]) for h in samples[i]) / len(samples[i]) >= 0.5]

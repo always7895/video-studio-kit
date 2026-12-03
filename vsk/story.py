@@ -35,15 +35,17 @@ print("BLOCKOUT_DONE:", len(sb["shots"]))
 '''
 
 def compliance_scan(texts: Mapping[str, Any], forbidden_terms: Sequence[str] = (), unknown_attrs: Sequence[str] = ()) -> list[dict]:
-    """Scan all copy, dialogue, specs, and prompts against forbidden claims and unknown attributes."""
+    """Scan all copy, dialogue, specs, and prompts against forbidden claims and unknown attributes (NFKC-normalized)."""
+    from .invariants import nfkc_normalize
     bad_terms = [(str(t), "forbidden") for t in forbidden_terms if str(t).strip()]
     bad_terms += [(str(u), "unknown_attr") for u in unknown_attrs if str(u).strip()]
     hits = []
     for field, raw in texts.items():
         hay = json.dumps(raw, ensure_ascii=False) if not isinstance(raw, str) else raw
-        low = hay.lower()
+        low = nfkc_normalize(hay)
         for term, kind in bad_terms:
-            if term.lower() in low:
+            nt = nfkc_normalize(term)
+            if nt and nt in low:
                 hits.append({"field": field, "term": term, "kind": kind, "excerpt": hay[:120]})
     return hits
 

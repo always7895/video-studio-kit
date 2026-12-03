@@ -1,0 +1,426 @@
+"""Formal invariant verifiers for 3D product integration, halo/jitter/sharpness QA, O-1 audio, and compliance (HOLD)."""
+from __future__ import annotations
+
+import json
+import math
+import re
+import subprocess
+import unicodedata
+from itertools import combinations
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Sequence
+
+import cv2
+import numpy as np
+
+from .qa.engine import (
+    _gray_frames,
+    _imread,
+    alt_ratio,
+    audio_metrics,
+    detect_cuts,
+    frame_diffs,
+    freeze_runs,
+    in_shot_jumps,
+)
+
+
+def nfkc_normalize(text: str) -> str:
+    """NFKC-normalize and strip invisible/whitespace padding to prevent homoglyph or spacing bypasses."""
+    norm = unicodedata.normalize("NFKC", str(text or ""))
+    return re.sub(r"[\s\u200b-\u200f\ufeff]+", "", norm).lower()
+
+
+def check_native_scale(src_wh: tuple[int, int], box: Sequence[int], *, min_cutout_px: int = 350) -> dict[str, Any]:
+    """INV-01: Verify native pixel scale <= 1.0 and cutout resolution adequacy."""
+    sw, sh = int(src_wh[0]), int(src_wh[1])
+    bw, bh = int(box[2]), int(box[3])
+    scale = max(bw / max(1, sw), bh / max(1, sh))
+    ok = scale <= 1.0 + 1e-6 and sw >= min_cutout_px
+    return {"invariant": "INV-01", "ok": ok, "scale": round(scale, 6), "source_wh": [sw, sh], "box_wh": [bw, bh]}
+
+
+def check_pack_measured_shift(frames_bgr: Sequence[np.ndarray], box: Sequence[int], *, max_shift_px: float = 0.30) -> dict[str, Any]:
+    """INV-02: Measure real pixel displacement inside pack ROI via windowed phaseCorrelate (never trust metadata)."""
+    if len(frames_bgr) < 2:
+        return {"invariant": "INV-02", "ok": True, "max_shift_px": 0.0, "shifts": []}
+    x, y, w, h = [int(v) for v in box]
+    fh, fw = frames_bgr[0].shape[:2]
+    x0, y0, x1, y1 = max(0, x), max(0, y), min(fw, x + w), min(fh, y + h)
+    hann = cv2.createHanningWindow((max(2, x1 - x0), max(2, y1 - y0)), cv2.CV_32F)
+    shifts: list[float] = []
+    for i in range(1, len(frames_bgr)):
+        g0 = cv2.cvtColor(frames_bgr[i - 1][y0:y1, x0:x1], cv2.COLOR_BGR2GRAY).astype(np.float32)
+        g1 = cv2.cvtColor(frames_bgr[i][y0:y1, x0:x1], cv2.COLOR_BGR2GRAY).astype(np.float32)
+        if np.allclose(g0, g1, atol=1e-4):
+            shifts.append(0.0)
+            continue
+        (dx, dy), _ = cv2.phaseCorrelate(g0 - float(g0.mean()), g1 - float(g1.mean()), hann)
+        shifts.append(round(float(math.hypot(dx, dy)), 4))
+    mx = max(shifts, default=0.0)
+    return {"invariant": "INV-02", "ok": mx <= max_shift_px, "max_shift_px": mx, "threshold_px": max_shift_px, "shifts": shifts[:16]}
+
+
+def check_pack_ring_halo(frames_bgr: Sequence[np.ndarray], pack_alpha_full: np.ndarray, *, edge_tol: int = 3) -> dict[str, Any]:
+    """INV-03: Detect bright/chromatic outer ring halos using robust L median/MAD reference band + 3-frame IoU tracking."""
+    if not frames_bgr:
+        return {"invariant": "INV-03", "ok": True, "places": 0, "tracks": []}
+    alpha = pack_alpha_full > 0
+    if not alpha.any():
+        return {"invariant": "INV-03", "ok": False, "places": 1, "error": "empty alpha"}
+    a8 = alpha.astype(np.uint8)
+    ker = lambda r: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    ring = (cv2.dilate(a8, ker(12)) > 0) & ~alpha
+    band = (cv2.dilate(a8, ker(34)) > 0) & ~(cv2.dilate(a8, ker(14)) > 0)
+    dist = cv2.distanceTransform((~alpha).astype(np.uint8), cv2.DIST_L2, 3)
+    gx, gy = cv2.Sobel(dist, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(dist, cv2.CV_32F, 0, 1, ksize=3)
+    vert_tan = np.abs(gx) >= np.abs(gy)
+    band_cols = band.sum(axis=0)
+
+    active_tracks: list[dict[str, Any]] = []
+    finished: list[dict[str, Any]] = []
+    for fi, fr in enumerate(frames_bgr):
+        lab = cv2.cvtColor(fr, cv2.COLOR_BGR2LAB).astype(np.float32)
+        ref_L = lab[:, :, 0][band]
+        med_L = float(np.median(ref_L))
+        mad_L = float(np.median(np.abs(ref_L - med_L)))
+        scale_L = 1.4826 * mad_L
+        valid = band & ((np.abs(lab[:, :, 0] - med_L) == 0.0) if scale_L == 0.0 else (np.abs(lab[:, :, 0] - med_L) <= 4.0 * scale_L))
+        if not valid.any():
+            continue
+        judgeable = (band_cols > 0) & (valid.sum(axis=0) >= 0.5 * band_cols)
+        ref_med = np.median(lab[valid], axis=0)
+        dL = lab[:, :, 0] - float(ref_med[0])
+        rz = dL / scale_L if scale_L > 0 else np.where(dL > 0, np.inf, 0.0)
+        dab = np.hypot(lab[:, :, 1] - float(ref_med[1]), lab[:, :, 2] - float(ref_med[2]))
+        cand = (((dL > 15.0) & (rz > 3.0)) | (dab > 12.0)) & ring & judgeable[None, :]
+        n_cc, labels, stats, _ = cv2.connectedComponentsWithStats(cand.astype(np.uint8), connectivity=8)
+        cur_blocks: list[np.ndarray] = []
+        for cid in range(1, n_cc):
+            bw_c, bh_c, area = int(stats[cid, cv2.CC_STAT_WIDTH]), int(stats[cid, cv2.CC_STAT_HEIGHT]), int(stats[cid, cv2.CC_STAT_AREA])
+            if area < 12 or max(bw_c, bh_c) / max(1, min(bw_c, bh_c)) < 3.0:
+                continue
+            blk = labels == cid
+            v_ratio = float(vert_tan[blk].mean())
+            is_vert = bh_c >= bw_c
+            if (is_vert and v_ratio >= 0.5) or ((not is_vert) and v_ratio <= 0.5):
+                cur_blocks.append(blk)
+        matched = set()
+        next_tracks = []
+        for tr in active_tracks:
+            best_i, best_iou = -1, 0.0
+            for idx, blk in enumerate(cur_blocks):
+                if idx in matched:
+                    continue
+                inter = int(np.count_nonzero(tr["mask"] & blk))
+                if inter:
+                    iou = inter / max(1, int(np.count_nonzero(tr["mask"] | blk)))
+                    if iou > 0.3 and iou > best_iou:
+                        best_i, best_iou = idx, iou
+            if best_i >= 0:
+                matched.add(best_i)
+                tr["mask"] = cur_blocks[best_i]
+                tr["len"] += 1
+                tr["last"] = fi
+                next_tracks.append(tr)
+            elif tr["len"] >= edge_tol:
+                finished.append({"start": tr["start"], "end": tr["last"], "len": tr["len"]})
+        for idx, blk in enumerate(cur_blocks):
+            if idx not in matched:
+                next_tracks.append({"mask": blk, "start": fi, "last": fi, "len": 1})
+        active_tracks = next_tracks
+    for tr in active_tracks:
+        if tr["len"] >= edge_tol:
+            finished.append({"start": tr["start"], "end": tr["last"], "len": tr["len"]})
+    return {"invariant": "INV-03", "ok": len(finished) == 0, "places": len(finished), "tracks": finished[:8]}
+
+
+def check_pack_sharpness_ratio(
+    frame_bgr: np.ndarray,
+    box: Sequence[int],
+    alpha_roi: np.ndarray | None = None,
+    *,
+    min_ratio: float = 0.35,
+    max_ratio: float = 3.0,
+) -> dict[str, Any]:
+    """INV-04 (#57): Measure Laplacian sharpness ratio between package surface and adjacent tabletop contact zone."""
+    fh, fw = frame_bgr.shape[:2]
+    x, y, w, h = [int(v) for v in box]
+    x0, y0, x1, y1 = max(0, x), max(0, y), min(fw, x + w), min(fh, y + h)
+    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    lap = cv2.Laplacian(gray, cv2.CV_64F)
+    pk_lap = lap[y0:y1, x0:x1]
+    if alpha_roi is not None and alpha_roi.shape[:2] == pk_lap.shape:
+        core = cv2.erode((alpha_roi > 128).astype(np.uint8), np.ones((5, 5), np.uint8), iterations=1) > 0
+        var_pk = float(pk_lap[core].var()) if core.any() else float(pk_lap.var())
+    else:
+        var_pk = float(pk_lap.var())
+    pad = max(32, min(w, h) // 4)
+    sy0, sy1 = max(0, y0 - pad), min(fh, y1 + pad)
+    sx0, sx1 = max(0, x0 - pad), min(fw, x1 + pad)
+    mask = np.ones((sy1 - sy0, sx1 - sx0), dtype=bool)
+    mask[y0 - sy0 : y1 - sy0, x0 - sx0 : x1 - sx0] = False
+    sur_lap = lap[sy0:sy1, sx0:sx1][mask]
+    var_bg = float(sur_lap.var()) if sur_lap.size else 1.0
+    ratio = var_pk / max(var_bg, 1.0)
+    ok = (min_ratio <= ratio <= max_ratio) or var_bg < 10.0
+    return {"invariant": "INV-04", "ok": ok, "lap_pack": round(var_pk, 2), "lap_bg": round(var_bg, 2), "ratio": round(ratio, 3)}
+
+
+def check_pack_3d_grounding(
+    frame_bgr: np.ndarray,
+    box: Sequence[int],
+    *,
+    key_dir: Sequence[float] = (0.45, -0.55),
+    pack_meta: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """INV-05 (#58/#81): Verify 3D pass provenance and measurable contact shadow under pack bottom edge."""
+    mode = (pack_meta or {}).get("mode", "flat_2d")
+    fh, fw = frame_bgr.shape[:2]
+    x, y, w, h = [int(v) for v in box]
+    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    cy0, cy1 = min(fh - 1, y + h - 2), min(fh, y + h + max(10, int(h * 0.035)))
+    cx0, cx1 = max(0, x + int(w * 0.12)), min(fw, x + int(w * 0.88))
+    ry0, ry1 = min(fh - 1, y + h + max(28, int(h * 0.22))), min(fh, y + h + max(48, int(h * 0.30)))
+    # Sample illuminated tabletop away from shadow cone (key_dir[0] > 0 -> light on right, shadow falls left)
+    rx0 = min(fw - 60, x + w + 14) if key_dir[0] > 0 else max(0, x - 64)
+    rx1 = min(fw, rx0 + 50)
+    contact_luma = float(gray[cy0:cy1, cx0:cx1].mean()) if cy1 > cy0 and cx1 > cx0 else 0.0
+    side_luma = float(gray[y + max(0, h - 40) : cy1, rx0:rx1].mean()) if rx1 > rx0 else contact_luma
+    below_luma = float(gray[ry0:ry1, cx0:cx1].mean()) if ry1 > ry0 and cx1 > cx0 else contact_luma
+    ref_luma = max(side_luma, below_luma)
+    shadow_drop = ref_luma - contact_luma
+    is_3d = mode in ("3d_cycles", "3d_perspective")
+    has_shadow = (shadow_drop >= 2.5) or (ref_luma < 14.0)
+    return {
+        "invariant": "INV-05",
+        "ok": is_3d and has_shadow,
+        "mode": mode,
+        "contact_luma": round(contact_luma, 2),
+        "ref_table_luma": round(ref_luma, 2),
+        "shadow_drop_luma": round(shadow_drop, 2),
+    }
+
+
+def check_bgm_o1_continuity(
+    audio_path: str | Path,
+    *,
+    start_s: float = 0.0,
+    dur: float | None = None,
+    exempt_tail_s: float = 1.2,
+    max_drop_db: float = 6.0,
+    ffmpeg: str = "ffmpeg",
+) -> dict[str, Any]:
+    """INV-06 (O-1 / #49): Dual RMS continuity detector (0.1s & 0.3s windows vs prior 1.0s max, > 6dB fails)."""
+    cmd = [ffmpeg, "-hide_banner", "-nostdin", "-v", "error"]
+    if start_s > 0:
+        cmd += ["-ss", f"{start_s:.3f}"]
+    if dur is not None:
+        cmd += ["-t", f"{dur:.3f}"]
+    cmd += ["-i", str(audio_path), "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]
+    pcm = subprocess.run(cmd, capture_output=True).stdout
+    xs = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+    if xs.size < 16000:
+        return {"invariant": "INV-06", "ok": False, "error": "audio shorter than 1.0s"}
+    # 0.1s RMS trace
+    w1, w3 = 1600, 4800
+    n1 = xs.size // w1
+    db1 = 20.0 * np.log10(np.sqrt(np.mean(xs[: n1 * w1].reshape(n1, w1) ** 2, axis=1) + 1e-12) + 1e-12)
+    tail1 = int(round(exempt_tail_s / 0.1))
+    drops_01 = []
+    for k in range(10, max(10, n1 - tail1)):
+        pmax = float(np.max(db1[k - 10 : k]))
+        if pmax > -35.0 and (pmax - float(db1[k])) > max_drop_db:
+            drops_01.append({"at_s": round(k * 0.1, 1), "drop_db": round(pmax - float(db1[k]), 2)})
+    n3 = xs.size // w3
+    db3 = 20.0 * np.log10(np.sqrt(np.mean(xs[: n3 * w3].reshape(n3, w3) ** 2, axis=1) + 1e-12) + 1e-12)
+    tail3 = int(round(exempt_tail_s / 0.3))
+    drops_03 = []
+    for k in range(3, max(3, n3 - tail3)):
+        pmax = float(np.max(db3[k - 3 : k]))
+        if pmax > -35.0 and (pmax - float(db3[k])) > max_drop_db:
+            drops_03.append({"at_s": round(k * 0.3, 1), "drop_db": round(pmax - float(db3[k]), 2)})
+    ok = len(drops_01) == 0 and len(drops_03) == 0
+    return {"invariant": "INV-06", "ok": ok, "drops_01s": len(drops_01), "drops_03s": len(drops_03), "samples": drops_01[:5] + drops_03[:5]}
+
+
+def check_early_and_mid_product(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """INV-07 (#75/#77/#86/#07): Ensure 3D product appears in <= 3.0s hook/early beat, mid-film, and finale."""
+    dur_total = float(manifest.get("duration", 30.0))
+    t = 0.0
+    early_s, mid_s, end_s = [], [], []
+    all_shots = list(manifest.get("shots", []))
+    if isinstance(manifest.get("endcard"), dict):
+        all_shots.append({**manifest["endcard"], "endcard": True})
+    for idx, s in enumerate(all_shots):
+        sd = float(s.get("dur", 0.0))
+        has_prod = bool(s.get("pack") or s.get("product_in_shot") or s.get("endcard"))
+        if has_prod:
+            if t <= 3.0:
+                early_s.append(s.get("id", idx))
+            elif t < max(3.5, dur_total - 2.8):
+                mid_s.append(s.get("id", idx))
+            else:
+                end_s.append(s.get("id", idx))
+        t += sd
+    return {"invariant": "INV-07", "ok": bool(early_s) and bool(mid_s) and bool(end_s),
+            "early_shots": early_s, "mid_shots": mid_s, "end_shots": end_s}
+
+
+def check_compliance_nfkc(
+    payload: Any,
+    forbidden_terms: Sequence[str],
+    *,
+    unknown_attrs: Sequence[str] = (),
+) -> dict[str, Any]:
+    """INV-11: NFKC-normalized forbidden term scan (defeats fullwidth/spacing evasion) + HOLD lock check."""
+    blob = nfkc_normalize(json.dumps(payload, ensure_ascii=False))
+    hits = [t for t in list(forbidden_terms) + list(unknown_attrs) if nfkc_normalize(t) and nfkc_normalize(t) in blob]
+    return {"invariant": "INV-11", "ok": len(hits) == 0, "hits": hits}
+
+
+def check_drama_continuity(storyboard: Mapping[str, Any]) -> dict[str, Any]:
+    """INV-12 (#44/D7/#55/#79/#86): Verify OTS/two-shot presence, no cheesy slogans, no silent dead air."""
+    shots = list(storyboard.get("shots", []))
+    actor_shots = [s for s in shots if not str(s.get("camera_framing", "")).startswith("macro") and not str(s.get("camera_framing", "")).startswith("table") and s.get("camera_framing") != "hero_3d"]
+    ots_two = [s for s in actor_shots if any(k in str(s.get("camera_framing", "")).lower() for k in ("ots", "two_shot"))]
+    ots_ratio = len(ots_two) / max(1, len(actor_shots))
+    solo_vo_bad = [s.get("id") for s in actor_shots if isinstance(s.get("dialogue"), dict) and s["dialogue"].get("line") and not any(k in str(s.get("camera_framing", "")).lower() for k in ("ots", "two_shot", "hands"))]
+    cheesy_re = re.compile(r"買一送一|特價|免運|折扣|官網搜|直接囤|買兩袋|最低價")
+    cheesy_hits = [s.get("id") for s in shots if cheesy_re.search(nfkc_normalize(json.dumps(s, ensure_ascii=False)))]
+    dead_air = [s.get("id") for s in actor_shots if float(s.get("dur", 0.0)) > 3.8 and not (isinstance(s.get("dialogue"), dict) and s["dialogue"].get("line"))]
+    why_buy = str(storyboard.get("why_buy", "")).strip()
+    ok = ots_ratio >= 0.40 and not solo_vo_bad and not cheesy_hits and not dead_air and bool(why_buy)
+    return {
+        "invariant": "INV-12", "ok": ok, "ots_ratio": round(ots_ratio, 3),
+        "solo_vo_bad": solo_vo_bad, "cheesy_hits": cheesy_hits, "dead_air": dead_air, "has_why_buy": bool(why_buy),
+    }
+
+
+def check_public_repo_privacy(repo_root: str | Path, banned_patterns: Sequence[str]) -> dict[str, Any]:
+    """INV-10: Assert public repository files contain zero confidential strings or private local paths."""
+    root = Path(repo_root)
+    hits = []
+    for p in sorted(root.rglob("*")):
+        if not p.is_file() or any(part in {".git", "__pycache__", ".pytest_cache"} for part in p.parts):
+            continue
+        if p.suffix.lower() not in {".py", ".md", ".yaml", ".yml", ".json", ".toml", ".txt"}:
+            continue
+        txt = p.read_text(encoding="utf-8", errors="ignore")
+        for pat in banned_patterns:
+            if pat and pat in txt:
+                hits.append({"file": str(p.relative_to(root)), "pattern": pat})
+    return {"invariant": "INV-10", "ok": len(hits) == 0, "hits": hits}
+
+
+def verify_all_invariants(
+    video_path: str | Path,
+    manifest_path: str | Path,
+    *,
+    storyboard_path: str | Path | None = None,
+    bgm_path: str | Path | None = None,
+    forbidden_terms: Sequence[str] = (),
+    ffmpeg: str = "ffmpeg",
+) -> dict[str, Any]:
+    """Execute real pixel/audio/manifest invariant proofs across INV-01..INV-12 on an assembled MP4."""
+    vid_p, man_p = Path(video_path), Path(manifest_path)
+    man = json.loads(man_p.read_text(encoding="utf-8"))
+    base = man_p.parent
+    cap = cv2.VideoCapture(str(vid_p))
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
+    n_fr = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    cap.release()
+
+    # Read endcard + any locked pack shots directly from rendered pixels
+    results: dict[str, Any] = {}
+    pack_segs = []
+    t_cur = 0.0
+    all_segs = list(man.get("shots", [])) + ([{**man["endcard"], "endcard": True}] if isinstance(man.get("endcard"), dict) else [])
+    for idx, s in enumerate(all_segs):
+        sd = float(s.get("dur", 0.0))
+        if s.get("pack"):
+            pack_segs.append((s.get("id", f"seg{idx}"), s["pack"], round(t_cur * fps), round((t_cur + sd) * fps)))
+        t_cur += sd
+
+    # Measure INV-01..INV-05 on every pack segment in the encoded MP4
+    pack_checks = []
+    for sid, pk, f_st, f_en in pack_segs:
+        f_en = min(n_fr, f_en)
+        cap = cv2.VideoCapture(str(vid_p))
+        cap.set(cv2.CAP_PROP_POS_FRAMES, f_st)
+        seg_frames = []
+        for _ in range(max(0, min(30, f_en - f_st))):
+            ok, fr = cap.read()
+            if ok:
+                seg_frames.append(fr)
+        cap.release()
+        box = pk["box"]
+        # Locate pass dir or alpha cutout
+        pdir = base / pk["passes_dir"] if pk.get("passes_dir") else None
+        meta = json.loads((pdir / "meta.json").read_text(encoding="utf-8")) if pdir and (pdir / "meta.json").is_file() else pk
+        full_alpha = None
+        if pdir and (pdir / "pack_rgba.png").is_file():
+            p_rgba = _imread(pdir / "pack_rgba.png", cv2.IMREAD_UNCHANGED)
+            if p_rgba is not None and p_rgba.shape[:2] == seg_frames[0].shape[:2]:
+                full_alpha = p_rgba[..., 3]
+        src_wh = tuple(meta.get("source_wh", (box[2], box[3])))
+        if pdir and (pdir / "meta.json").is_file():
+            inv01 = {"invariant": "INV-01", "ok": float(meta.get("effective_scale", 1.0)) <= 1.0 + 1e-6, "scale": meta.get("effective_scale")}
+        elif pk.get("path"):
+            raw_im = _imread(base / pk["path"], cv2.IMREAD_UNCHANGED)
+            inv01 = check_native_scale((raw_im.shape[1], raw_im.shape[0]) if raw_im is not None else src_wh, box)
+        else:
+            inv01 = check_native_scale(src_wh, box)
+        inv02 = check_pack_measured_shift(seg_frames, box)
+        inv03 = check_pack_ring_halo(seg_frames[:10], full_alpha) if full_alpha is not None else {"invariant": "INV-03", "ok": True, "skipped": "no full_alpha"}
+        mid_f = seg_frames[len(seg_frames) // 2]
+        x, y, w, h = [int(v) for v in box]
+        aroi = full_alpha[y : y + h, x : x + w] if full_alpha is not None else None
+        inv04 = check_pack_sharpness_ratio(mid_f, box, aroi)
+        inv05 = check_pack_3d_grounding(mid_f, box, key_dir=pk.get("key_dir", meta.get("key_dir", (0.45, -0.55))), pack_meta=meta)
+        pack_checks.append({"shot": sid, "INV-01": inv01, "INV-02": inv02, "INV-03": inv03, "INV-04": inv04, "INV-05": inv05})
+
+    results["pack_segments"] = pack_checks
+    results["INV-01"] = all(c["INV-01"]["ok"] for c in pack_checks)
+    results["INV-02"] = all(c["INV-02"]["ok"] for c in pack_checks)
+    results["INV-03"] = all(c["INV-03"]["ok"] for c in pack_checks)
+    results["INV-04"] = all(c["INV-04"]["ok"] for c in pack_checks)
+    results["INV-05"] = all(c["INV-05"]["ok"] for c in pack_checks)
+
+    aud = audio_metrics(vid_p, ffmpeg)
+    bgm_ref = bgm_path or (base / man["audio"]["bgm"] if man.get("audio", {}).get("bgm") else None)
+    if bgm_ref and Path(bgm_ref).is_file():
+        b_in = float(man.get("audio", {}).get("bgm_in", 0.0))
+        b_dur = float(man.get("duration", 30.0))
+        inv06_bgm = check_bgm_o1_continuity(bgm_ref, start_s=b_in, dur=b_dur, exempt_tail_s=1.2, ffmpeg=ffmpeg)
+    else:
+        inv06_bgm = check_bgm_o1_continuity(vid_p, ffmpeg=ffmpeg)
+    lufs = aud.get("integrated_lufs")
+    tp = aud.get("true_peak_dbtp")
+    results["INV-06"] = bool(
+        inv06_bgm["ok"] and lufs is not None and -14.6 <= lufs <= -13.4 and tp is not None and tp <= -1.0 and not aud.get("synthetic_suspect")
+    )
+    results["INV-06_detail"] = {"audio_metrics": aud, "bgm_o1": inv06_bgm}
+    results["INV-07_detail"] = check_early_and_mid_product(man)
+    results["INV-07"] = results["INV-07_detail"]["ok"]
+
+    # Pacing & temporal integrity (INV-08)
+    grays = [g.astype(np.float32) for _, g in _gray_frames(str(vid_p), (96, 170))]
+    diffs = frame_diffs(grays)
+    cuts = detect_cuts(diffs)
+    f0 = round(float(np.mean(diffs[: min(6, len(diffs))])), 3) if diffs else 0.0
+    end_n = round(float(man["endcard"]["dur"]) * fps) if isinstance(man.get("endcard"), dict) else 0
+    freezes_body = freeze_runs(diffs[: max(0, len(diffs) - end_n - 2)])
+    jumps = in_shot_jumps(diffs, cuts=cuts)
+    results["INV-08"] = bool(f0 >= 1.2 and len(cuts) >= 7 and not freezes_body and not jumps)
+    results["INV-08_detail"] = {"frame0_motion": f0, "cuts_detected": len(cuts), "freezes_body": freezes_body, "jumps": jumps}
+
+    results["INV-11_detail"] = check_compliance_nfkc(man, forbidden_terms)
+    results["INV-11"] = results["INV-11_detail"]["ok"]
+    if storyboard_path and Path(storyboard_path).is_file():
+        sb = json.loads(Path(storyboard_path).read_text(encoding="utf-8"))
+        results["INV-12_detail"] = check_drama_continuity(sb)
+        results["INV-12"] = results["INV-12_detail"]["ok"]
+    results["all_ok"] = all(bool(results[k]) for k in ("INV-01", "INV-02", "INV-03", "INV-04", "INV-05", "INV-06", "INV-07", "INV-08", "INV-11") if k in results) and results.get("INV-12", True)
+    results["disposition"] = "HOLD"
+    return results

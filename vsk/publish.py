@@ -70,9 +70,11 @@ def preflight_check(
         raise FileNotFoundError(video)
     errors, probe = [], _probe_video(video)
     sha, size = _sha256(video), video.stat().st_size
-    text_blob = json.dumps({"title": meta.get("title", ""), "desc": meta.get("description", ""), "tags": meta.get("hashtags", [])}, ensure_ascii=False).lower()
+    from .invariants import nfkc_normalize
+    text_blob = nfkc_normalize(json.dumps({"title": meta.get("title", ""), "desc": meta.get("description", ""), "tags": meta.get("hashtags", [])}, ensure_ascii=False))
     for term in forbidden_terms:
-        if term and term.lower() in text_blob:
+        nt = nfkc_normalize(term)
+        if nt and nt in text_blob:
             errors.append(f"forbidden term in copy: {term}")
     qa = json.loads(Path(qa_report_path).read_text(encoding="utf-8")) if qa_report_path and Path(qa_report_path).is_file() else {}
     if qa:

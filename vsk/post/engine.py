@@ -307,17 +307,48 @@ def _mix(audio: dict, base: Path, offset: int, total_dur: float = DURATION) -> t
         else:
             vsrc = vbus
         if bgm_lbl:
+            bgm_pipe = bgm_lbl
+            if audio.get("bgm_smooth"):
+                parts.append(f"{bgm_lbl}acompressor=threshold=-22dB:ratio=2.6:attack=15:release=180:makeup=2.2[bgsm]")
+                bgm_pipe = "[bgsm]"
             parts.append(f"{vsrc}asplit[vplay][vkey]")
-            parts.append(f"{bgm_lbl}[vkey]sidechaincompress=threshold=0.02:ratio=6:attack=15:release=250:makeup=1[bgduck]")
+            parts.append(f"{bgm_pipe}[vkey]sidechaincompress=threshold=0.02:ratio=6:attack=15:release=250:makeup=1[bgduck]")
             mix_inputs = ["[bgduck]"] + mix_inputs + ["[vplay]"]
         else:
             mix_inputs.append(vsrc)
     elif bgm_lbl:
-        mix_inputs = [bgm_lbl] + mix_inputs
+        if audio.get("bgm_smooth"):
+            parts.append(f"{bgm_lbl}acompressor=threshold=-22dB:ratio=2.6:attack=15:release=180:makeup=2.2[bgsm]")
+            mix_inputs = ["[bgsm]"] + mix_inputs
+        else:
+            mix_inputs = [bgm_lbl] + mix_inputs
     amix = "".join(mix_inputs) + f"amix=inputs={len(mix_inputs)}:normalize=0:duration=longest"
     return [arg for t in tracks for arg in ("-i", str(_under(base, t["path"])))], ";".join(parts) + f";{amix},apad,atrim=0:{total_dur},alimiter=limit=0.50:attack=2:release=40:level=false"
 
+def select_clean_bgm_window(audio_path, dur: float = DURATION, *, step_s: float = 0.5, ffmpeg: str = "ffmpeg") -> float:
+    """Scan BGM track to pick the continuous window with fewest O-1 >6 dB drops."""
+    import numpy as np
+    from ..invariants import check_bgm_o1_continuity
+    raw = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-i", str(audio_path), "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"], capture_output=True).stdout
+    total_s = (len(raw) // 2) / 16000.0
+    if total_s <= dur + 1.0:
+        return 0.0
+    best_st, best_score = 0.0, (10**9, 10**9)
+    max_st = max(0.0, total_s - dur - 1.5)
+    t = 0.0
+    while t <= max_st:
+        chk = check_bgm_o1_continuity(audio_path, start_s=t, dur=dur, exempt_tail_s=1.2, ffmpeg=ffmpeg)
+        score = (int(chk.get("drops_03s", 0)), int(chk.get("drops_01s", 0)))
+        if score < best_score:
+            best_score, best_st = score, round(t, 2)
+            if best_score == (0, 0):
+                break
+        t += max(0.5, step_s * 4.0)
+    return best_st
+
+
 def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, preset: str = "medium") -> dict:
+    from ..pack3d import load_3d_passes, pack3d_fast_passes, relight_pack_3d
     from ..qa.engine import _imread
     from .master import _filter, ffmpeg_exe, parse_measurement
     manifest_path, out = Path(manifest_path), Path(out_mp4)
@@ -329,18 +360,38 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
     plan, placements, tmp = plan_timeline(manifest, beats), [], out.with_name(out.stem + ".video.tmp.mp4")
     seg_imgs: list[list] = []
     for seg in plan:
-        pack, layers = seg.get("pack"), None
+        pack, layers, passes_3d = seg.get("pack"), None, None
+        bg_ref = _fit(_imread(_under(base, seg["image"]))) if seg.get("endcard") and seg.get("image") else None
         if pack:
-            bg_ref = _fit(_imread(_under(base, seg["image"]))) if seg.get("endcard") and seg.get("image") else (H, W)
-            layers = pack_layers(bg_ref, _imread(_under(base, pack["path"]), -1), pack["box"], pack.get("shadow_alpha", 0.58), tuple(pack.get("key_dir", (0.4, -0.6))), float(pack.get("reflect_alpha", 0.14)))
-            placements.append({k: layers[k] for k in ("box", "scale", "jitter_px")} | {"path": pack["path"], "frame": (seg["start"]+seg["end"])//2, "frames": [seg["start"], seg["end"]]})
+            pk_mode = pack.get("mode", "2d_legacy")
+            if pk_mode == "3d_cycles" and pack.get("passes_dir") and (_under(base, pack["passes_dir"]) / "meta.json").is_file():
+                passes_3d = load_3d_passes(_under(base, pack["passes_dir"]))
+                placements.append({"box": passes_3d["box"], "scale": passes_3d["scale"], "jitter_px": 0.0, "mode": "3d_cycles",
+                                   "passes_dir": pack["passes_dir"], "frame": (seg["start"]+seg["end"])//2, "frames": [seg["start"], seg["end"]]})
+            elif pk_mode == "3d_perspective" and pack.get("path"):
+                ref0 = bg_ref if bg_ref is not None else next(_segment_frames(seg, base), None)
+                bg_use = ref0 if ref0 is not None else np.zeros((H, W, 3), dtype=np.uint8)
+                passes_3d = pack3d_fast_passes(bg_use, _imread(_under(base, pack["path"]), -1), pack["box"],
+                                               form_factor=pack.get("form_factor", "box"), key_dir=tuple(pack.get("key_dir", (0.4, -0.6))),
+                                               shadow_alpha=pack.get("shadow_alpha", 0.62), reflect_alpha=float(pack.get("reflect_alpha", 0.16)))
+                placements.append({"box": passes_3d["box"], "scale": passes_3d["scale"], "jitter_px": 0.0, "mode": "3d_perspective",
+                                   "path": pack["path"], "frame": (seg["start"]+seg["end"])//2, "frames": [seg["start"], seg["end"]]})
+            else:
+                layers = pack_layers(bg_ref if bg_ref is not None else (H, W), _imread(_under(base, pack["path"]), -1), pack["box"],
+                                     pack.get("shadow_alpha", 0.58), tuple(pack.get("key_dir", (0.4, -0.6))), float(pack.get("reflect_alpha", 0.14)))
+                placements.append({k: layers[k] for k in ("box", "scale", "jitter_px")} | {"mode": "2d_grounded", "path": pack["path"], "frame": (seg["start"]+seg["end"])//2, "frames": [seg["start"], seg["end"]]})
         texts = seg.get("text") or []
         rev, rev_s = seg.get("reveal"), min(float(seg.get("reveal_s", 0.45)), max(0.1, (seg["end"] - seg["start"]) / FPS))
         frames = []
-        for k, frame in enumerate(_segment_frames(seg, base)):
+        raw_frames = list(_segment_frames(seg, base))
+        bg0 = bg_ref if bg_ref is not None else (raw_frames[0] if raw_frames else None)
+        for k, frame in enumerate(raw_frames):
             if rev and (k / FPS) < rev_s: frame = apply_reveal(frame, (k + 0.5) / (rev_s * FPS), rev)
-            p = min(1.0, (k + 1) / 12.0); e = 1.0 - (1.0 - p) ** 3
-            frame = apply_layers(frame, layers, min(1.0, p * 2.2), -int(round(20 * (1.0 - e))), e ** 1.4) if layers else frame
+            # Zero dy slide and zero opacity ramp so measured pack displacement is strictly 0.00 px from k=0
+            if passes_3d is not None:
+                frame = relight_pack_3d(frame, passes_3d, bg_ref_bgr=bg0)
+            elif layers is not None:
+                frame = apply_layers(frame, layers, 1.0, 0, 1.0)
             for t in texts if isinstance(texts, list) else [texts]:
                 if t.get("until") is None or (k / FPS) <= float(t["until"]):
                     frame = render_kinetic_text(frame, t["text"], k / FPS - float(t.get("at", 0.0)), kind=t.get("kind", "pop"), font_path=manifest.get("font"), size=t.get("size", 88), anchor=t.get("anchor", 0.28))
