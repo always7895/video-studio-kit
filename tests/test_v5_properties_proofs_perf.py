@@ -111,7 +111,7 @@ def test_bugs_01_to_06_post_reveal_beats_shadows_rim_worker(tmp_path):
 
 def test_bugs_07_to_14_imports_tts_cycles_motion_cuts_mtf(tmp_path, monkeypatch):
     # Bugs 7, 9, 10 (2cb1d8d, 331c215, 9e42839)
-    assert "CPU" in _BLENDER_PASS_SCRIPT and "use_persistent_data = True" in _BLENDER_PASS_SCRIPT
+    assert "CPU" in _BLENDER_PASS_SCRIPT and "use_persistent_data = True" in _BLENDER_PASS_SCRIPT and "table.hide_render = False" in _BLENDER_PASS_SCRIPT
     assert "visible_glossy = False" in _BLENDER_PASS_SCRIPT and "56.0" in inspect.getsource(render_3d_hero_clip)
 
     # Bug 8 (69e2d40): _default_tts transient retry falls back cleanly without crashing

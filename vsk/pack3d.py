@@ -81,9 +81,9 @@ def _uv_pouch(obj_name, w, h, nx=36, nz=48):
             for vs, uvs in (((vf[iz][ix], vf[iz][ix+1], vf[iz+1][ix+1], vf[iz+1][ix]), [(u0,v0),(u1,v0),(u1,v1),(u0,v1)]), ((vb[iz][ix+1], vb[iz][ix], vb[iz+1][ix], vb[iz+1][ix+1]), [(u1,v0),(u0,v0),(u0,v1),(u1,v1)])):
                 f = bm.faces.new(vs); f.smooth = True; _su(f, uvs)
     for ix in range(nx):
-        for vs, v0, v1 in (((vb[0][ix], vb[0][ix+1], vf[0][ix+1], vf[0][ix]), 0.02, 0.04), ((vf[nz][ix], vf[nz][ix+1], vb[nz][ix+1], vb[nz][ix]), 0.96, 0.98)): _su(bm.faces.new(vs), [(ix/nx,v0),((ix+1)/nx,v0),((ix+1)/nx,v1),(ix/nx,v1)])
+        for vs, v0, v1 in (((vb[0][ix], vb[0][ix+1], vf[0][ix+1], vf[0][ix]), 0.003, 0.006), ((vf[nz][ix], vf[nz][ix+1], vb[nz][ix+1], vb[nz][ix]), 0.994, 0.997)): _su(bm.faces.new(vs), [(ix/nx,v0),((ix+1)/nx,v0),((ix+1)/nx,v1),(ix/nx,v1)])
     for iz in range(nz):
-        for vs, u0, u1 in (((vb[iz][0], vf[iz][0], vf[iz+1][0], vb[iz+1][0]), 0.02, 0.04), ((vf[iz][nx], vb[iz][nx], vb[iz+1][nx], vf[iz+1][nx]), 0.96, 0.98)): _su(bm.faces.new(vs), [(u0,iz/nz),(u1,iz/nz),(u1,(iz+1)/nz),(u0,(iz+1)/nz)])
+        for vs, u0, u1 in (((vb[iz][0], vf[iz][0], vf[iz+1][0], vb[iz+1][0]), 0.006, 0.010), ((vf[iz][nx], vb[iz][nx], vb[iz+1][nx], vf[iz+1][nx]), 0.990, 0.994)): _su(bm.faces.new(vs), [(u0,iz/nz),(u1,iz/nz),(u1,(iz+1)/nz),(u0,(iz+1)/nz)])
     mesh = bpy.data.meshes.new(obj_name); bm.to_mesh(mesh); bm.free(); obj = bpy.data.objects.new(obj_name, mesh); obj.rotation_euler = (0, 0, math.radians(yaw_deg)); sc.collection.objects.link(obj); obj.data.materials.append(_make_pouch_mat(f"{obj_name}_Mat", pack_img)); return obj
 
 pack_objs = [_uv_box("PackMain", base_w*front_split, max(0.24, base_w*(1-front_split)*2.15), base_h, (0,0,0), yaw_deg, split_u=front_split)] if form == "ang_box" else (
@@ -156,7 +156,7 @@ else:
         bs_b.inputs["Base Color"].default_value, bs_b.inputs["Roughness"].default_value = (*map(float, bc), 1.0), 0.72
     else: table.hide_render = True
     sc.cycles.samples = int(cfg.get("samples", 24)); _rnd("pack_rgba.png")
-    table.hide_render = table.visible_camera = table.visible_glossy = table.is_shadow_catcher = True
+    table.hide_render = False; table.visible_camera = table.visible_glossy = table.is_shadow_catcher = True
     for ob in pack_objs: ob.visible_camera = False
     sc.cycles.samples = int(cfg.get("shadow_samples", 24 if has_sun else 16)); _rnd("shadow_rgba.png")
     table.is_shadow_catcher = False; bs = shadow_mat.node_tree.nodes.get("Principled BSDF"); tr_val = float(cfg.get("table_roughness", 0.22))
@@ -282,7 +282,7 @@ def _build_relight_cache(passes: Mapping[str, Any], fh: int, fw: int, x: int, y:
         if rf is not None and rf.shape[:2] == (ph_p, pw_p): rf = resz(rf, cv2.INTER_LINEAR)
         x, y, w, h = round(x * sx_p), round(y * sy_p), round(w * sx_p), round(h * sy_p)
     x0, y0, x1, y1 = max(0, x), max(0, y), min(fw, x + w), min(fh, y + h); md = passes.get("meta") or {}; has_sun = bool(md.get("has_sun", False))
-    sg = float(md.get("shadow_strength", 0.72 if has_sun else 0.95)); sx0, sy0, sx1, sy1 = max(0, x0-max(90, int(w*0.65))), max(0, y0-12), min(fw, x1+max(90, int(w*0.65))), min(fh, y1+max(120, int(h*0.55)))
+    sg = float(md.get("shadow_strength", 0.72 if has_sun else 0.95)); sx0, sy0, sx1, sy1 = max(0, x0-max(120, int(w*1.15))), max(0, y0-24), min(fw, x1+max(120, int(w*1.15))), min(fh, y1+max(140, int(h*0.70)))
     sh_a = (sh[sy0:sy1, sx0:sx1, 3].astype(np.float32) / 255.0) if (sh is not None and sh.shape[:2] == (fh, fw)) else np.zeros((sy1 - sy0, sx1 - sx0), np.float32)
     col_ok, y_bot, _ = _bottom_ao(pk_f[y0:y1, x0:x1, 3] > 64, y1 - y0); y_bot = y_bot.astype(np.float32)
     y_bs = np.full(sx1 - sx0, float(np.median(y_bot[col_ok]) if col_ok.any() else y1 - y0 - 1) + (y0 - sy0), dtype=np.float32); y_bs[x0-sx0:x1-sx0] = np.where(col_ok, y_bot + (y0 - sy0), y_bs[x0-sx0:x1-sx0])
