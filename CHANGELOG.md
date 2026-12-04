@@ -1,5 +1,20 @@
 # Changelog
 
+## 5.0.0
+
+### Performance & Codebase Reduction (6,506 -> 3,198 LOC, 50.8% Cut)
+- **Non-test codebase halved cleanly** (`6,506` -> `3,198` LOC across `vsk/**/*.py`) with zero breaking changes to public symbols, CLI subcommands, or MCP tools.
+- **`vsk.qa.engine` & `vsk.invariants`**: Single-pass `probe_media_once` + `_PCM_CACHE` (`0.17 ms` warm cache hit), ROI-cropped `INV-03` (`check_pack_ring_halo`, `14.0 ms/frame`), and vectorized `INV-06` (`check_bgm_o1_continuity`).
+- **`vsk.pack3d`**: Precomputed tight-cropped `uint16` ROI buffers in `relight_pack_3d` (`3.43 ms/frame` at `1080x1920`), plus `static WB` (`dynamic_relight=False`) option.
+- **`vsk.post.engine` & `vsk.motion`**: Cached settled editorial overlays in `render_editorial_text` (`1.16 ms/frame` at `1080x1920`), `lru_cache` font loading, streaming `assemble_viral_film`, and vectorized `_halftone_backdrop` (`1.71 ms` at `1080x1920`).
+
+### Fixed & Formalized
+- **`vsk.invariants`**: Added `INV-19` (`check_pack_surface_lock` detecting panning tabletops underneath static packs with `phaseCorrelate` self-bias cancellation), `INV-20` (`check_audio_spectral_cohesion` screening >4.5kHz harsh sizzle, jumps & clipped Foley), and `INV-21` (`check_timeline_exactness` catching off-by-one/gap manifests); hardened `INV-11` (`nfkc_normalize`) to strip `Cf`/`Mn` invisible/combining characters and gated `INV-12` strictly to drama dialogue channels.
+- **`vsk.post.engine`**: Preserved living `src` video playback on `endcard` segments during `assemble_viral_film` and added `master_soft_audio_stem` bandpass warmth + sine-fade peak normalizer.
+- **`vsk.pack3d`**: Added Doypack base gusset bulge (`0.56..0.82` for `vz < 0.06`), directional `SUN` lighting + tabletop bounce tinting, frosted semi-translucency Pass 5 (`translucency_mask.png`), and `stabilize_tabletop_clip`.
+- **`vsk.pipeline` & `vsk.__main__`**: Added true zero-to-one `auto_produce=True` (`vsk run --auto`) plate + broadband warm acoustic pad synthesis, and fixed storyboard mode inference for non-drama channels.
+- **`tests/test_v5_properties_proofs_perf.py`**: Added deterministic multi-seed property tests for all 23 historical and V5 fixed bugs, formal invariant/security proofs & counterexamples, real wall-clock performance assertions, and zero-to-one `run_viral_pipeline(..., auto_produce=True)` E2E verification (`92 passed`).
+
 ## 4.1.0
 
 ### Fixed

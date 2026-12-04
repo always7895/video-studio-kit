@@ -231,7 +231,6 @@ class InvariantPropertyProofTests(unittest.TestCase):
         self.assertTrue(check_early_and_mid_product({"channel": "history_doc", "shots": []})["ok"])
 
         # Counterexample C5: verify multi-frame transitions (whip/flash/zoom) are detected cleanly
-        rng = np.random.default_rng(99)
         s_a = np.full((170, 96, 3), 25, dtype=np.float32)
         cv2.rectangle(s_a, (10, 20), (50, 120), (200, 80, 40), -1)
         s_b = np.full((170, 96, 3), 210, dtype=np.float32)

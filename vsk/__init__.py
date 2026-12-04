@@ -1,2 +1,2 @@
-"""video-studio-kit v4.1.0: 18-niche Hollywood-grade viral studio, subpixel zoom engine, INV-01..INV-18 verification & HOLD governance."""
-__version__ = "4.1.0"
+"""video-studio-kit v5.0.0: high-speed Hollywood viral studio, Cycles Doypack 3D relighting, INV-01..21 proofs & HOLD governance."""
+__version__ = "5.0.0"
