@@ -6,8 +6,7 @@ COMFY_URL, VIDEO = "http://127.0.0.1:8188", (".mp4", ".webm", ".mov", ".mkv")
 sh = lambda *cmd, **kw: subprocess.run([str(c) for c in cmd], check=True, **kw)
 
 def pick_tier(gpu_name: str, vram_gb: float, rules: list[dict]) -> str:
-    name = gpu_name.upper()
-    if vram_gb <= 0 or "CPU" in name: raise RuntimeError(f"No CUDA GPU detected: {gpu_name}")
+    if vram_gb <= 0 or "CPU" in (name := gpu_name.upper()): raise RuntimeError(f"No CUDA GPU detected: {gpu_name}")
     return next((r["tier"] for r in rules if any(k in name for k in r["names"]) or vram_gb >= r["min_vram_gb"]), rules[-1]["tier"])
 
 def gpu_info() -> tuple[str, float]:
@@ -17,9 +16,9 @@ def gpu_info() -> tuple[str, float]:
     except (OSError, subprocess.CalledProcessError, IndexError, ValueError): return "CPU", 0.0
 
 def claim_lock(job_dir: Path, info: dict, settle_s: float = 0.0, lease_s: float = 3600.0) -> bool:
-    job_dir.mkdir(parents=True, exist_ok=True); token = uuid.uuid4().hex; lock_path = job_dir / f"race.{token}.lock"
-    with lock_path.open("x", encoding="utf-8") as fh: json.dump({**info, "token": token, "claimed_at": time.time()}, fh)
-    time.sleep(settle_s); now = time.time(); claims = []
+    job_dir.mkdir(parents=True, exist_ok=True); token = uuid.uuid4().hex
+    with (job_dir / f"race.{token}.lock").open("x", encoding="utf-8") as fh: json.dump({**info, "token": token, "claimed_at": time.time()}, fh)
+    time.sleep(settle_s); now, claims = time.time(), []
     for p in job_dir.glob("race*.lock"):
         if not p.is_file(): continue
         try: c = json.loads(p.read_text(encoding="utf-8"))
@@ -101,18 +100,15 @@ def main() -> int:
     drive, (name, vram) = Path(os.environ.get("VSK_DRIVE_ROOT", m["drive_root"])), gpu_info()
     job, comfy = drive / "jobs" / m["job"], Path(os.environ.get("VSK_COMFY_DIR", "/content/ComfyUI"))
     print(f"GPU {name} ({vram:.0f} GB) -> tier {(tier := pick_tier(name, vram, m['tier_rules']))}", flush=True)
-    if tier not in m["tiers"] or not claim_lock(job, {"gpu": name, "tier": tier}, float(os.environ.get("VSK_LOCK_SETTLE_S", 20))):
-        print("Another runtime owns this batch. Exiting."); return 0
-    plan, done = m["tiers"][tier], []
-    prepare(m, comfy, drive / "models_cache", set(plan["recipes"]) | {"relayvsr_x2"})
+    if tier not in m["tiers"] or not claim_lock(job, {"gpu": name, "tier": tier}, float(os.environ.get("VSK_LOCK_SETTLE_S", 20))): return 0
+    plan, done = m["tiers"][tier], []; prepare(m, comfy, drive / "models_cache", set(plan["recipes"]) | {"relayvsr_x2"})
     proc = start_comfy(comfy, plan["comfy_args"])
     try:
         for shot in plan["shots"]:
             out_mp4, used_fb = job / "out" / f"{shot['id']}.mp4", False
             if not out_mp4.is_file():
                 for img in shot["inputs"]: shutil.copy2(job / "inputs" / img, comfy / "input" / img)
-                (job / "out").mkdir(parents=True, exist_ok=True)
-                used_fb = upscale(run_graph(shot["graph"], comfy)[0], out_mp4, m["upscale"], comfy, Path(os.environ.get("VSK_WORK_DIR", "/content/vsk_work")) / shot["id"])
+                (job / "out").mkdir(parents=True, exist_ok=True); used_fb = upscale(run_graph(shot["graph"], comfy)[0], out_mp4, m["upscale"], comfy, Path(os.environ.get("VSK_WORK_DIR", "/content/vsk_work")) / shot["id"])
             done.append({"id": shot["id"], "recipe": shot["recipe"], "file": f"out/{shot['id']}.mp4", "fallback_used": used_fb})
             (job / "status.json").write_text(json.dumps({"gpu": name, "tier": tier, "done": done}, indent=1))
     finally: proc.terminate()
