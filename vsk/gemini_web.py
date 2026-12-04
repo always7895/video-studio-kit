@@ -44,25 +44,26 @@ def build_gemini_video_judge_prompt(
     channel: str,
     *,
     strict_audio: bool = True,
+    blind_mode: bool = True,
 ) -> str:
-    """Build an uncompromising Gemini Web (4 Hydrogen) multimodal video+audio judge prompt (zero leading praise)."""
+    """Build an uncompromising blind Gemini Web (4 Hydrogen) multimodal judge prompt with zero leading praise."""
     names = "; ".join(video_names)
     audio_block = (
-        "- Reject (`CHANGES_REQUESTED`, score < 9.0) if you hear ANY robotic TTS or narrator cadence, accent mismatch, lip-sync lag, or voice-to-face mismatch.\n"
-        "- Reject if ANY narrator voiceover or explanatory subtitle plays over pure product macro/3D showcase or finale endcard.\n"
-        "- Reject if BGM feels cheap/weird/frantic/pumping or if ANY foley SFX mismatches the visible physical action.\n"
+        "1. **Blind Accent & Locale Authenticity**: Listen BLIND first and state the exact accent/nationality impression. FAIL (`CHANGES_REQUESTED`, score < 9.0) immediately if dialogue does not sound/look authentically native to the target locale (e.g., genuine Taiwanese `zh-TW` speakers in real Taiwan settings vs robotic/foreign TTS accents).\n"
+        "2. **Frame-by-Frame AV Lip-Sync & Acting Match**: Check speech onset/offset vs mouth/jaw/brow/head acting and foley-to-action sync. FAIL immediately on ANY mouth lag, uncanny jaw-flap on a frozen face, or mismatched SFX.\n"
         if strict_audio
         else ""
     )
+    telem_block = "" if blind_mode else f"\nReference telemetry (verify independently, never trust blindly):\n{telemetry_text}\n"
     return (
-        f"Act as an adversarial Senior Commercial Director & Audio-Visual QA Judge reviewing {len(video_names)} finished {channel} cut(s): {names}.\n"
-        f"Watch AND genuinely listen to the full audio+video tracks of every uploaded MP4.\n\n"
-        f"Measured telemetry:\n{telemetry_text}\n\n"
-        f"Mandatory Rejection Rules (FAIL immediately if ANY occurs):\n"
+        f"Act as an unforgiving viewer & Senior Commercial Director blindly reviewing {len(video_names)} finished {channel} cut(s): {names}.\n"
+        f"Do NOT give politeness credit. Watch AND genuinely listen to the full audio+video tracks of every uploaded MP4.\n\n"
+        f"Mandatory Rejection Rules (FAIL with `CHANGES_REQUESTED` if ANY defect is perceived):\n"
         f"{audio_block}"
-        f"- Reject on ANY visible product halo, edge stair-stepping, jitter, distorted face/hands, continuity teleport, or forbidden/commercial price claims.\n\n"
-        f"Score each film across 10 dimensions (1-10 scale; require >= 9.0 to PASS) and transcribe the measured telemetry.\n"
-        f"Close with an explicit final verdict: APPROVE or CHANGES_REQUESTED."
+        f"3. **Camera Smoothness & World Continuity**: FAIL immediately on ANY subtle crop jitter, stair-step shake, product halo/edge ring, distorted face/hands, or jarring cut to unrelated dark-void stock B-roll that breaks scene continuity.\n"
+        f"4. **Story Substance, Origin/Raw Ingredients & 100M-Viral Hook**: FAIL immediately if there is no genuine story conflict/payoff, if product ads only slide pills/capsules/bottles around without real terroir/origin & raw ingredients, or if dialogue uses cliché infomercial tropes.\n"
+        f"{telem_block}\n"
+        f"List concrete timestamped flaws first, score across the 10 dimensions (1-10 scale; require >= 9.0 cleanly to PASS), and finish with exact verdict: APPROVE or CHANGES_REQUESTED."
     )
 
 

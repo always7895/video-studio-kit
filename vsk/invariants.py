@@ -456,6 +456,266 @@ def check_public_repo_privacy(repo_root: str | Path, banned_patterns: Sequence[s
     return {"invariant": "INV-10", "ok": len(hits) == 0, "hits": hits}
 
 
+_ORIGIN_RE = re.compile(
+    r"origin|產地|莊園|海域|茶園|農場|高原|法國|日本|奧地利|西班牙|台灣|智利|美國|韓國|義大利|德國|terroir|farm|estate|harvest",
+    re.I,
+)
+_RAW_MATERIAL_RE = re.compile(
+    r"ingredient|raw_material|原料|茶葉|玄米|咖啡豆|紅藻|蕎麥|石榴|天麻|猴頭菇|紫錐菊|金銀花|玉米|芝麻|核桃|莓果|奇異果|百里香|botanical|citrus|extract|grain|herb|leaf|fruit",
+    re.I,
+)
+_CAPSULE_ONLY_RE = re.compile(r"capsule|pill|膠囊|藥丸", re.I)
+_INFOMERCIAL_CLICHE_RE = re.compile(
+    r"(?:別誤會|猜錯啦|直接搜尋|就買得到|快傳給我|剛剛好喔|真的假的[^。！？\n]{0,8}太香|聞到了對吧)"
+)
+_NON_TW_PRESET_RE = re.compile(
+    r"\b(?:Cleo|Enzo|Kira|Hali|edge-tts|HsiaoChenNeural|YunJheNeural)\b",
+    re.I,
+)
+
+
+def check_camera_stability(
+    video_path: str | Path,
+    *,
+    max_shake_flips_per_30s: float = 15.0,
+    max_p95_shift: float = 1.8,
+    cut_diff_thresh: float = 18.0,
+) -> dict[str, Any]:
+    """INV-16: Detect abnormal high-frequency camera shake / crop jitter via non-cut phaseCorrelate sign reversals."""
+    cap = cv2.VideoCapture(str(video_path))
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
+    if not 1.0 <= fps <= 240.0:
+        fps = 24.0
+    prev = None
+    last_vec: tuple[float, float] | None = None
+    shifts: list[float] = []
+    flips = 0
+    nf = 0
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        nf += 1
+        g = cv2.cvtColor(cv2.resize(frame, (270, 480)), cv2.COLOR_BGR2GRAY).astype(np.float32)
+        if prev is not None:
+            d = float(np.mean(np.abs(g - prev)))
+            if d < cut_diff_thresh and float(prev.std()) >= 2.0 and float(g.std()) >= 2.0:
+                (dx, dy), resp = cv2.phaseCorrelate(prev, g)
+                if float(resp) >= 0.1:
+                    shifts.append(math.hypot(float(dx), float(dy)))
+                    if last_vec is not None and ((dx * last_vec[0] < -0.09) or (dy * last_vec[1] < -0.09)):
+                        flips += 1
+                    last_vec = (float(dx), float(dy))
+            else:
+                last_vec = None
+        prev = g
+    cap.release()
+    if nf < 2:
+        return {"invariant": "INV-16", "ok": True, "frames": nf, "shake_per_30s": 0.0, "p95_shift": 0.0}
+    dur_s = max(1.0, nf / fps)
+    shake_per_30s = round(flips * (30.0 / dur_s), 2)
+    p95_shift = round(float(np.percentile(shifts, 95)), 3) if shifts else 0.0
+    med_shift = round(float(np.median(shifts)), 3) if shifts else 0.0
+    ok = shake_per_30s <= max_shake_flips_per_30s and p95_shift <= max_p95_shift
+    return {
+        "invariant": "INV-16",
+        "ok": ok,
+        "frames": nf,
+        "shake_flips": flips,
+        "shake_per_30s": shake_per_30s,
+        "med_shift": med_shift,
+        "p95_shift": p95_shift,
+    }
+
+
+def check_av_lip_sync(
+    video_path: str | Path,
+    manifest_path: str | Path,
+    *,
+    max_drift_ms: float = 45.0,
+    min_corr: float = 0.22,
+    max_lag_ms: float = 85.0,
+    ffmpeg: str = "ffmpeg",
+) -> dict[str, Any]:
+    """INV-17: Verify boundary sync and audio-to-mouth motion correlation inside every spoken camera shot."""
+    man = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    voices = [v for v in (man.get("audio", {}) or {}).get("voice", []) if isinstance(v, Mapping)]
+    if not voices:
+        return {"invariant": "INV-17", "ok": True, "skipped": "no_voice_entries", "shots": [], "failures": []}
+
+    cap = cv2.VideoCapture(str(video_path))
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
+    if not 1.0 <= fps <= 240.0:
+        fps = 24.0
+    rois: list[np.ndarray] = []
+    while True:
+        ok, fr = cap.read()
+        if not ok:
+            break
+        sm = cv2.cvtColor(cv2.resize(fr, (270, 480)), cv2.COLOR_BGR2GRAY).astype(np.float32)
+        rois.append(sm[86:250, 65:205])
+    cap.release()
+    if len(rois) < 12:
+        return {"invariant": "INV-17", "ok": False, "reason": "insufficient_video_frames", "shots": [], "failures": [{"reason": "insufficient_video_frames"}]}
+
+    try:
+        proc = subprocess.run(
+            [ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-i", str(video_path), "-vn", "-ac", "1", "-ar", "24000", "-f", "s16le", "-"],
+            capture_output=True,
+            timeout=30,
+        )
+        raw = proc.stdout
+    except (OSError, subprocess.SubprocessError):
+        raw = b""
+    aud = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0 if raw else np.zeros(0, dtype=np.float32)
+    spf = max(1, round(24000.0 / fps))
+    if aud.size < spf * 12:
+        return {"invariant": "INV-17", "ok": False, "reason": "no_audio_track", "shots": [], "failures": [{"reason": "no_audio_track"}]}
+
+    bounds: list[tuple[str, float, float]] = []
+    t_cur = 0.0
+    for idx, s in enumerate(man.get("shots", [])):
+        sd = float(s.get("dur", 0.0))
+        bounds.append((str(s.get("id", f"S{idx+1:02d}")), t_cur, t_cur + sd))
+        t_cur += sd
+
+    shot_reports: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    drift_tol_s = max_drift_ms / 1000.0
+    for v in voices:
+        v_at = float(v.get("at", 0.0))
+        v_dur = float(v.get("dur", 0.0))
+        v_end = v_at + v_dur
+        if not bounds:
+            continue
+        best_sh = max(bounds, key=lambda b: min(b[2], v_end) - max(b[1], v_at))
+        sid, st_s, en_s = best_sh
+        ov = min(en_s, v_end) - max(st_s, v_at)
+        if ov <= 0.15:
+            continue
+        spill = v_at < (st_s - drift_tol_s) or v_end > (en_s + drift_tol_s)
+        off_bad = v.get("expected_offset_s") is not None and abs((v_at - st_s) - float(v["expected_offset_s"])) > drift_tol_s
+        st_f, en_f = max(0, round(st_s * fps)), min(len(rois), round(en_s * fps), len(aud) // spf)
+        if en_f - st_f < 12:
+            continue
+        mdiffs = [float(np.mean(np.abs(rois[i] - rois[i - 1]))) for i in range(max(st_f + 1, 1), en_f)]
+        arms = [float(np.sqrt(np.mean(aud[i * spf : (i + 1) * spf] ** 2))) for i in range(st_f, en_f)]
+        n = min(len(mdiffs), len(arms) - 1)
+        if n < 10 or np.std(mdiffs[:n]) < 1e-5 or np.std(arms[1 : n + 1]) < 1e-5:
+            corr0, best_lag, best_corr = 0.0, 0, 0.0
+        else:
+            corr0 = float(np.corrcoef(mdiffs[:n], arms[1 : n + 1])[0, 1])
+            best_lag, best_corr = 0, corr0
+            for lag in range(-8, 9):
+                lo, hi = max(0, -lag), min(n, n - lag)
+                if hi - lo < 8:
+                    continue
+                ms, a_s = mdiffs[lo:hi], arms[1 + lo + lag : 1 + hi + lag]
+                if np.std(ms) < 1e-5 or np.std(a_s) < 1e-5:
+                    continue
+                c = float(np.corrcoef(ms, a_s)[0, 1])
+                if c > best_corr:
+                    best_corr, best_lag = c, lag
+        lag_ms = round(best_lag * (1000.0 / fps), 1)
+        rec = {
+            "shot": sid,
+            "corr0": round(corr0, 3),
+            "best_corr": round(best_corr, 3),
+            "best_lag_ms": lag_ms,
+            "boundary_spill": spill or off_bad,
+        }
+        shot_reports.append(rec)
+        if spill or off_bad or corr0 < min_corr or abs(lag_ms) > max_lag_ms:
+            failures.append(rec)
+
+    ok = len(failures) == 0
+    return {"invariant": "INV-17", "ok": ok, "shots": shot_reports, "failures": failures}
+
+
+def check_story_and_origin_substance(
+    manifest: Mapping[str, Any],
+    storyboard: Mapping[str, Any] | None = None,
+    *,
+    channel: str | None = None,
+) -> dict[str, Any]:
+    """INV-18: Reject infomercial cliches, capsule-only ads lacking origin/raw materials, non-native voices, and world-break voids."""
+    sb = dict(storyboard) if isinstance(storyboard, Mapping) else {}
+    man = dict(manifest) if isinstance(manifest, Mapping) else {}
+    ch = str(channel or man.get("channel") or sb.get("channel") or ("workplace_drama" if (man.get("mode") == "drama" or sb.get("mode") == "drama") else "")).strip()
+
+    blob = json.dumps({"man": man, "sb": sb}, ensure_ascii=False)
+    infomercial_cliches = sorted(set(_INFOMERCIAL_CLICHE_RE.findall(blob)))
+
+    shots = list(sb.get("shots") or man.get("shots") or [])
+    missing_origin = False
+    if ch in ("product_ad", "ingredient_film") or bool(man.get("require_origin_and_ingredients") or sb.get("require_origin_and_ingredients")):
+        scope_parts = [
+            str(man.get("origin", "")),
+            str(sb.get("origin", "")),
+            json.dumps(man.get("ingredients", man.get("raw_materials", "")), ensure_ascii=False),
+            json.dumps(sb.get("ingredients", sb.get("raw_materials", "")), ensure_ascii=False),
+        ]
+        for s in shots:
+            if isinstance(s, Mapping):
+                scope_parts.extend(
+                    str(s.get(k, ""))
+                    for k in ("id", "src", "role", "camera_framing", "desc", "visual", "prompt", "tags", "origin", "raw_material", "ingredients", "motion", "prev_end_state", "next_start_state")
+                )
+        scope_txt = " ".join(scope_parts)
+        has_origin = bool(_ORIGIN_RE.search(scope_txt))
+        has_raw = bool(_RAW_MATERIAL_RE.search(scope_txt))
+        capsule_only = bool(_CAPSULE_ONLY_RE.search(scope_txt)) and not (has_origin and has_raw)
+        if not (has_origin and has_raw) or capsule_only:
+            missing_origin = True
+
+    loc = str(man.get("locale") or man.get("language") or sb.get("locale") or sb.get("language") or "").lower()
+    has_spoken_cjk = bool(re.search(r"[\u4e00-\u9fff]", blob)) and bool(
+        (man.get("audio", {}) or {}).get("voice") or any(isinstance(s, Mapping) and s.get("dialogue") for s in shots)
+    )
+    is_tw = ("tw" in loc or "台灣" in loc or ("zh-tw" in blob.lower()) or (has_spoken_cjk and "en" not in loc and "ja" not in loc))
+    non_native_voice: list[str] = []
+    if is_tw and bool((man.get("audio", {}) or {}).get("voice") or any(isinstance(s, Mapping) and s.get("dialogue") for s in shots)):
+        voice_blob = json.dumps(
+            {
+                "v": (man.get("audio", {}) or {}).get("voice", []),
+                "ve": man.get("voice_engine") or sb.get("voice_engine"),
+                "ch": sb.get("characters", man.get("characters", [])),
+                "dlg": [s.get("dialogue") for s in shots if isinstance(s, Mapping) and s.get("dialogue")],
+            },
+            ensure_ascii=False,
+        )
+        non_native_voice = sorted(set(_NON_TW_PRESET_RE.findall(voice_blob)))
+
+    world_breaks: list[str] = []
+    if sb.get("mode") == "drama" or man.get("mode") == "drama" or ch == "workplace_drama":
+        void_run: list[str] = []
+        for idx, s in enumerate(shots):
+            if not isinstance(s, Mapping):
+                continue
+            fr = str(s.get("camera_framing") or s.get("role") or "").lower()
+            tr = str(s.get("transition") or "").lower()
+            src = str(s.get("src") or "").lower()
+            is_void = ("macro" in fr or "hero_3d" in fr or "dark_studio" in fr or "black_void" in fr or "macro_void" in fr or "3d_hero" in src) and "match" not in tr
+            if is_void and 0 < idx < len(shots) - 1:
+                void_run.append(str(s.get("id", idx)))
+            else:
+                if len(void_run) >= 3:
+                    world_breaks.append("->".join(void_run))
+                void_run = []
+        if len(void_run) >= 3:
+            world_breaks.append("->".join(void_run))
+
+    ok = not infomercial_cliches and not missing_origin and not non_native_voice and not world_breaks
+    return {
+        "invariant": "INV-18",
+        "ok": ok,
+        "infomercial_cliches": infomercial_cliches,
+        "missing_origin_or_raw_material": missing_origin,
+        "non_native_voice_presets": non_native_voice,
+        "world_break_violations": world_breaks,
+    }
+
+
 def verify_all_invariants(
     video_path: str | Path,
     manifest_path: str | Path,
@@ -585,8 +845,8 @@ def verify_all_invariants(
 
     results["INV-11_detail"] = check_compliance_nfkc(man, forbidden_terms)
     results["INV-11"] = results["INV-11_detail"]["ok"]
-    if storyboard_path and Path(storyboard_path).is_file():
-        sb = json.loads(Path(storyboard_path).read_text(encoding="utf-8"))
+    sb = json.loads(Path(storyboard_path).read_text(encoding="utf-8")) if (storyboard_path and Path(storyboard_path).is_file()) else None
+    if sb is not None:
         results["INV-12_detail"] = check_drama_continuity(sb)
         results["INV-12"] = results["INV-12_detail"]["ok"]
         results["INV-15_detail"] = check_audio_craft(man, sb)
@@ -594,6 +854,28 @@ def verify_all_invariants(
     elif man.get("audio", {}).get("silent_product_showcase"):
         results["INV-15_detail"] = check_audio_craft(man, None)
         results["INV-15"] = results["INV-15_detail"]["ok"]
-    results["all_ok"] = all(bool(results[k]) for k in ("INV-01", "INV-02", "INV-03", "INV-04", "INV-05", "INV-06", "INV-07", "INV-08", "INV-11") if k in results) and results.get("INV-12", True) and results.get("INV-15", True)
+    results["INV-16_detail"] = check_camera_stability(vid_p)
+    results["INV-16"] = results["INV-16_detail"]["ok"]
+    is_synced_drama = bool(
+        (man.get("audio", {}) or {}).get("voice")
+        and (
+            man.get("dialogue_mode") == "synced_on_camera"
+            or man.get("mode") == "drama"
+            or (sb is not None and (sb.get("dialogue_mode") == "synced_on_camera" or sb.get("mode") == "drama"))
+        )
+    )
+    if is_synced_drama:
+        results["INV-17_detail"] = check_av_lip_sync(vid_p, man_p, ffmpeg=ffmpeg)
+        results["INV-17"] = results["INV-17_detail"]["ok"]
+    if sb is not None or man.get("require_origin_and_ingredients"):
+        results["INV-18_detail"] = check_story_and_origin_substance(man, sb)
+        results["INV-18"] = results["INV-18_detail"]["ok"]
+    results["all_ok"] = (
+        all(bool(results[k]) for k in ("INV-01", "INV-02", "INV-03", "INV-04", "INV-05", "INV-06", "INV-07", "INV-08", "INV-11", "INV-16") if k in results)
+        and results.get("INV-12", True)
+        and results.get("INV-15", True)
+        and results.get("INV-17", True)
+        and results.get("INV-18", True)
+    )
     results["disposition"] = "HOLD"
     return results

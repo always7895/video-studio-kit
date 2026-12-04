@@ -290,12 +290,18 @@ def viral_judge(
     if doc.get("acts") and len(acts) >= 3:
         dims["story_hollywood_arc"] = 9.5
 
-    # Audio craft INV-15 + Drama INV-12 when numpy/invariants available
+    # Audio craft INV-15, story/origin INV-18, camera stability INV-16 & lip-sync INV-17
     inv_rep: dict[str, Any] | None = None
     crawl_rep: dict[str, Any] | None = None
     try:
         from .crawl import analyze_viral_video
-        from .invariants import check_audio_craft, check_drama_continuity, verify_all_invariants
+        from .invariants import (
+            check_audio_craft,
+            check_av_lip_sync,
+            check_drama_continuity,
+            check_story_and_origin_substance,
+            verify_all_invariants,
+        )
         if man or shots:
             man_chk = man if man else {"shots": shots, "duration": doc.get("duration", preset["duration_s"]), "audio": doc.get("audio", {})}
             sb_chk = storyboard or (doc if doc.get("shots") else None)
@@ -315,7 +321,17 @@ def viral_judge(
                 if not inv12["ok"]:
                     dims["identity_continuity"] = 5.0
                     vetoes.append(f"INV-12 drama continuity fail: {inv12}")
+            inv18 = check_story_and_origin_substance(man_chk, sb_chk, channel=ch)
+            if not inv18["ok"]:
+                dims["story_hollywood_arc"] = 3.5
+                dims["viral_share_buy_driver"] = 3.5
+                if inv18.get("non_native_voice_presets"):
+                    dims["dialogue_acting_sync"] = min(dims["dialogue_acting_sync"], 3.5)
+                vetoes.append(f"INV-18 story/origin/locale failure: {inv18}")
 
+        if video_path and not (manifest_path and Path(manifest_path).is_file()):
+            dims["visual_craft_3d"] = min(dims["visual_craft_3d"], 7.5)
+            repairs.append("Video supplied without manifest telemetry: refusing blind >90 pass.")
         if video_path and manifest_path and Path(video_path).is_file() and Path(manifest_path).is_file():
             inv_rep = verify_all_invariants(video_path, manifest_path, forbidden_terms=forbidden_terms, ffmpeg=ffmpeg)
             crawl_rep = analyze_viral_video(video_path, ffmpeg=ffmpeg)
@@ -331,6 +347,18 @@ def viral_judge(
             if any(not inv_rep.get(k, True) for k in ("INV-01", "INV-02", "INV-03", "INV-04", "INV-05")):
                 dims["visual_craft_3d"] = 4.0
                 vetoes.append(f"3D/Pack invariant failure in INV-01..05: {inv_rep.get('pack_segments')}")
+            if inv_rep.get("INV-16") is False:
+                dims["visual_craft_3d"] = min(dims["visual_craft_3d"], 4.0)
+                vetoes.append(f"INV-16 camera shake/jitter failure: {inv_rep.get('INV-16_detail')}")
+            inv17_ok = inv_rep.get("INV-17")
+            if inv17_ok is None and ((man.get("audio", {}) or {}).get("voice") and (ch == "workplace_drama" or str(doc.get("mode", "")) == "drama")):
+                inv17_det = check_av_lip_sync(video_path, manifest_path, ffmpeg=ffmpeg)
+                inv_rep["INV-17"] = inv17_det["ok"]
+                inv_rep["INV-17_detail"] = inv17_det
+                inv17_ok = inv17_det["ok"]
+            if inv17_ok is False:
+                dims["dialogue_acting_sync"] = min(dims["dialogue_acting_sync"], 3.0)
+                vetoes.append(f"INV-17 AV lip-sync failure: {inv_rep.get('INV-17_detail')}")
             lufs = aud.get("integrated_lufs")
             if not inv_rep.get("INV-06", True) or not o1.get("ok", True) or aud.get("synthetic_suspect"):
                 dims["music_mastery"] = 4.0
@@ -345,7 +373,7 @@ def viral_judge(
     if min_dim < 7.0 and not any("below 7.0" in v for v in vetoes):
         repairs.append(f"Lowest dimension {min(dims, key=dims.get)}={min_dim:.1f} < 7.0.")
     raw_100 = round(sum(dims.values()), 1)
-    overall_100 = min(raw_100, 74.0) if (vetoes or min_dim < 7.0) else raw_100
+    overall_100 = min(raw_100, 69.0) if (vetoes or min_dim < 7.0) else raw_100
     verdict = "REJECT" if (vetoes or min_dim < 7.0) else ("APPROVE_CANDIDATE" if overall_100 >= 90.0 else "REVISE")
     return {
         "channel": ch,

@@ -243,11 +243,22 @@ def plan_timeline(manifest: dict, beats: list[float] | None = None) -> list[dict
     return [{**s, "start": a, "end": b} for s, a, b in zip(shots, bounds, bounds[1:])] + ([{**end, "endcard": True, "start": total-end_n, "end": total}] if end else [])
 
 def _fit(frame, zoom: float = 1.0, crop_x: float = 0.0, crop_y: float = 0.0, out_w: int = W, out_h: int = H):
-    import cv2
-    h, w = frame.shape[:2]; s = max(out_w / w, out_h / h) * zoom; cw, ch = out_w / s, out_h / s
-    cx = min(max(0, int(round((w - cw) * 0.5 * (1.0 + max(-1.0, min(1.0, float(crop_x))))))), max(0, w - int(cw)))
-    cy = min(max(0, int(round((h - ch) * 0.5 * (1.0 + max(-1.0, min(1.0, float(crop_y))))))), max(0, h - int(ch)))
-    return cv2.resize(frame[cy:cy + int(ch), cx:cx + int(cw)], (out_w, out_h), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LANCZOS4)
+    import cv2, numpy as np
+    h, w = frame.shape[:2]
+    s = max(out_w / w, out_h / h) * float(zoom)
+    cw, ch = out_w / s, out_h / s
+    cx_norm = max(-1.0, min(1.0, float(crop_x)))
+    cy_norm = max(-1.0, min(1.0, float(crop_y)))
+    x0 = max(0.0, min(max(0.0, w - cw), (w - cw) * 0.5 * (1.0 + cx_norm)))
+    y0 = max(0.0, min(max(0.0, h - ch), (h - ch) * 0.5 * (1.0 + cy_norm)))
+    M = np.array([[s, 0.0, -x0 * s], [0.0, s, -y0 * s]], dtype=np.float32)
+    return cv2.warpAffine(
+        frame,
+        M,
+        (int(out_w), int(out_h)),
+        flags=cv2.INTER_AREA if s < 1.0 else cv2.INTER_LANCZOS4,
+        borderMode=cv2.BORDER_REFLECT_101,
+    )
 
 def _under(base: Path, rel: str) -> Path:
     root = base.resolve()
@@ -373,7 +384,11 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
     mw, mh = int(manifest.get("width", W)), int(manifest.get("height", H))
     total_dur = float(manifest.get("duration", DURATION)); total_frames = round(total_dur * FPS)
     exe, audio = ffmpeg or ffmpeg_exe(), dict(manifest.get("audio", {}))
-    beats = detect_beats(_under(base, audio["bgm"]), start_s=float(audio.get("bgm_in", 0.0)), dur=float(audio.get("bgm_dur", total_dur)), ffmpeg=exe) if manifest.get("beat_snap") and audio.get("bgm") else []
+    use_snap = bool(manifest.get("beat_snap")) and (
+        bool(manifest.get("force_beat_snap"))
+        or (str(manifest.get("dialogue_mode", "")) != "synced_on_camera" and str(manifest.get("mode", "")) != "drama")
+    )
+    beats = detect_beats(_under(base, audio["bgm"]), start_s=float(audio.get("bgm_in", 0.0)), dur=float(audio.get("bgm_dur", total_dur)), ffmpeg=exe) if use_snap and audio.get("bgm") else []
     plan, placements, tmp = plan_timeline(manifest, beats), [], out.with_name(out.stem + ".video.tmp.mp4")
     # Support native synchronized clip audio when shots declare clip_audio=True without duplicate manual voice entries
     existing_v = [dict(v) if isinstance(v, dict) else {"path": v} for v in audio.get("voice", [])]

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "video-studio-kit"
-version = "4.0.0"
-description = "18-niche open-source viral video studio: Hollywood screenwriter, conservatory music/foley critic, strict 10-dim 100M judge, Gemini Web Chat/Task automation, Blender 3D integration, INV-01..INV-15 verification, MCP & HOLD publishing"
+version = "4.1.0"
+description = "18-niche open-source viral video studio: Hollywood screenwriter, subpixel zoom engine, strict 10-dim 100M judge, blind Gemini Web Chat/Task automation, Blender 3D integration, INV-01..INV-18 verification, MCP & HOLD publishing"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"

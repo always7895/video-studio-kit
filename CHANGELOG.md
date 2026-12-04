@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.1.0
+
+### Fixed
+- `vsk.post.engine`: replaced integer-truncated slice crop in `_fit()` with continuous sub-pixel `cv2.warpAffine` (`BORDER_REFLECT_101`), eliminating slow-zoom cropping jitter; automatically disables `beat_snap` on `synced_on_camera` dialogue/drama timelines to prevent cumulative speech drift.
+- `vsk.studio`: eliminated unverified high-score fallback in `viral_judge`, added manifest-free score cap, and wired hard vetoes (`REJECT`, `<= 69.0`) on `INV-16`, `INV-17`, and `INV-18` failures.
+- `vsk.gemini_web`: enabled `blind_mode=True` by default on `build_gemini_video_judge_prompt` (removing self-reported telemetry bias and enforcing blind native accent/locale, lip-sync, camera-jitter, and origin/story scrutiny).
+
+### Added
+- `vsk.invariants`: added `INV-16` (`check_camera_stability`), `INV-17` (`check_av_lip_sync`), and `INV-18` (`check_story_and_origin_substance`), wired into `verify_all_invariants` and `gate_video`.
+
 ## 4.0.0
 
 ### Added

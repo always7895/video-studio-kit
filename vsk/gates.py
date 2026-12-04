@@ -325,7 +325,7 @@ def gate_video(
         inv_rep = verify_all_invariants(
             vid, manifest_path, storyboard_path=storyboard_path, forbidden_terms=forbidden_terms, ffmpeg=ffmpeg,
         )
-        for k in ("INV-01", "INV-02", "INV-03", "INV-04", "INV-05", "INV-06", "INV-07", "INV-08", "INV-11", "INV-12", "INV-15"):
+        for k in ("INV-01", "INV-02", "INV-03", "INV-04", "INV-05", "INV-06", "INV-07", "INV-08", "INV-11", "INV-12", "INV-15", "INV-16", "INV-17", "INV-18"):
             if k in inv_rep and not inv_rep[k]:
                 critique.append(f"Fix invariant {k}: detail={inv_rep.get(k + '_detail') or inv_rep.get('pack_segments')}")
 
