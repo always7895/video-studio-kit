@@ -1,4 +1,4 @@
-"""Command line: ``doctor``, ``projects``, ``build``, ``qa``, ``post``, ``cloud``, ``crawl``, ``story``, ``publish``, ``recipes``, ``motion``, ``gate``, ``jianying``, ``mcp``, ``run``."""
+"""Command line: ``doctor``, ``projects``, ``build``, ``qa``, ``post``, ``cloud``, ``crawl``, ``story``, ``publish``, ``recipes``, ``motion``, ``gate``, ``jianying``, ``studio``, ``gemini``, ``mcp``, ``run``."""
 from __future__ import annotations
 import argparse, json, os, sys
 from pathlib import Path
@@ -105,6 +105,28 @@ def _run(args) -> int:
     elif args.cmd == "mcp":
         from .mcp_server import serve_stdio
         return serve_stdio()
+    elif args.cmd == "studio":
+        from .studio import hollywood_screenplay, master_music_brief, viral_judge
+        if args.studio_cmd == "screenplay":
+            res = hollywood_screenplay(args.channel, args.topic, duration_s=args.dur, hook=args.hook, product_name=args.product)
+            if args.out:
+                out_p = _guard_out(args.out, args.root); out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        elif args.studio_cmd == "music":
+            print(json.dumps(master_music_brief(args.channel, mood=args.mood, duration_s=args.dur), indent=2, ensure_ascii=False))
+        else:
+            sb = json.loads(Path(args.storyboard).read_text(encoding="utf-8")) if args.storyboard else None
+            print(json.dumps(viral_judge(args.video, args.manifest, storyboard=sb, channel=args.channel), indent=2, ensure_ascii=False))
+    elif args.cmd == "gemini":
+        from .gemini_web import build_gemini_carbon_audit_prompt, build_gemini_screenplay_task, build_gemini_video_judge_prompt, run_gemini_web
+        prompt_txt = args.prompt or ""
+        if not prompt_txt and args.brief:
+            b = json.loads(Path(args.brief).read_text(encoding="utf-8"))
+            prompt_txt = build_gemini_screenplay_task(b) if args.gem_cmd == "task" else build_gemini_video_judge_prompt([b.get("title", "cut")], "", b.get("channel", "workplace_drama"))
+        if not prompt_txt:
+            prompt_txt = build_gemini_carbon_audit_prompt("Studio Audit", "Manual run")
+        print(json.dumps(run_gemini_web(mode=args.gem_cmd, reasoning_level=args.reasoning_level, prompt=prompt_txt, attachments=args.attachments or (), out_dir=_guard_out(args.out, args.root), task_space=args.task_space, dry_run=not args.execute), indent=2, ensure_ascii=False))
     elif args.cmd == "run":
         from .pipeline import run_viral_pipeline
         res = run_viral_pipeline(args.brief, _guard_out(args.out, args.root), crawl_query=args.crawl_query, platforms=args.platforms.split(","), clips_dir=args.clips_dir, run_tts=args.tts, run_blender=args.blender)
@@ -152,6 +174,13 @@ def main(argv: list[str] | None = None) -> int:
         if gname == "video":
             gp.add_argument("--manifest", default=None)
     jy = sub.add_parser("jianying"); jy.add_argument("manifest"); jy.add_argument("--out", required=True)
+    st_cli = sub.add_parser("studio").add_subparsers(dest="studio_cmd", required=True)
+    sc_p = st_cli.add_parser("screenplay"); sc_p.add_argument("--channel", required=True); sc_p.add_argument("--topic", required=True); sc_p.add_argument("--dur", type=float, default=None); sc_p.add_argument("--hook", default=None); sc_p.add_argument("--product", default=None); sc_p.add_argument("--out", default=None)
+    sm_p = st_cli.add_parser("music"); sm_p.add_argument("--channel", required=True); sm_p.add_argument("--mood", default=None); sm_p.add_argument("--dur", type=float, default=None)
+    sj_p = st_cli.add_parser("judge"); sj_p.add_argument("--video", default=None); sj_p.add_argument("--manifest", default=None); sj_p.add_argument("--storyboard", default=None); sj_p.add_argument("--channel", default=None)
+    gm_cli = sub.add_parser("gemini").add_subparsers(dest="gem_cmd", required=True)
+    for gm_m in ("chat", "task"):
+        gp = gm_cli.add_parser(gm_m); gp.add_argument("--prompt", default=None); gp.add_argument("--brief", default=None); gp.add_argument("--attachments", nargs="*"); gp.add_argument("--out", required=True); gp.add_argument("--task-space", default="vsk-studio"); gp.add_argument("--reasoning-level", default="high", choices=["high", "medium", "low"]); gp.add_argument("--execute", action="store_true")
     sub.add_parser("mcp")
     rn = sub.add_parser("run"); rn.add_argument("brief"); rn.add_argument("--out", required=True); rn.add_argument("--crawl-query", default=None); rn.add_argument("--platforms", default="youtube,instagram,tiktok"); rn.add_argument("--clips-dir", default=None); rn.add_argument("--tts", action="store_true"); rn.add_argument("--blender", action="store_true")
     args = ap.parse_args(argv)

@@ -1,2 +1,2 @@
-"""video-studio-kit v3.0.0: cross-domain viral studio factory (recipes, motion, 3D pack, 4-gate proofs, JianYing, MCP, HOLD)."""
-__version__ = "3.0.0"
+"""video-studio-kit v4.0.0: 18-niche Hollywood-grade viral studio, conservatory audio craft, ruthless 100M judge, Gemini Web/Task runners & HOLD governance."""
+__version__ = "4.0.0"

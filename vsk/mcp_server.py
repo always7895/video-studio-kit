@@ -1,4 +1,4 @@
-"""Lightweight stdio JSON-RPC 2.0 MCP server exposing vsk v3.0.0 tools (100% HOLD lock)."""
+"""Lightweight stdio JSON-RPC 2.0 MCP server exposing vsk v4.0.0 tools (100% HOLD lock)."""
 from __future__ import annotations
 
 import json
@@ -6,14 +6,17 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, TextIO
 
+from . import __version__
 from .core import doctor
 from .gates import gate_image, gate_plan, gate_video, gate_whitemodel
+from .gemini_web import build_gemini_carbon_audit_prompt, build_gemini_screenplay_task, run_gemini_web
 from .invariants import verify_all_invariants
 from .jianying import export_jianying_draft
 from .motion import render_candlestick_clip, render_collage_broll_clip, render_science_viz_clip, render_timeline_map_clip
 from .post.engine import assemble_viral_film
 from .publish import PLATFORM_SPECS, prepare_publish_bundle
 from .recipes import compile_channel_brief, list_channels, list_recipes
+from .studio import hollywood_screenplay, master_music_brief, viral_judge
 
 TOOLS: dict[str, dict[str, Any]] = {
     "vsk_doctor":            {"description": "Inspect environment, ffmpeg, local backends, and configuration.", "inputSchema": {"type": "object", "properties": {}}},
@@ -25,8 +28,12 @@ TOOLS: dict[str, dict[str, Any]] = {
     "vsk_render_motion":     {"description": "Render deterministic motion-graphics MP4 (candlestick, timeline_map, collage, science).", "inputSchema": {"type": "object", "required": ["kind", "out_mp4", "params"], "properties": {"kind": {"type": "string"}, "out_mp4": {"type": "string"}, "params": {"type": "object"}}}},
     "vsk_assemble":          {"description": "Assemble manifest into 1080x1920/1920x1080 MP4 with 3D pack & LUFS master.", "inputSchema": {"type": "object", "required": ["manifest_path", "out_mp4"], "properties": {"manifest_path": {"type": "string"}, "out_mp4": {"type": "string"}}}},
     "vsk_verify_invariants": {"description": "Gate 3: prove INV-01..INV-12 on an assembled MP4.", "inputSchema": {"type": "object", "required": ["video_path", "manifest_path"], "properties": {"video_path": {"type": "string"}, "manifest_path": {"type": "string"}, "forbidden_terms": {"type": "array", "items": {"type": "string"}}}}},
-    "vsk_export_jianying":   {"description": "Export manifest into an editable JianYing/CapCut draft directory (HOLD).", "inputSchema": {"type": "object", "required": ["manifest_path", "out_draft_dir"], "properties": {"manifest_path": {"type": "string"}, "out_draft_dir": {"type": "string"}}}},
-    "vsk_prepare_publish":   {"description": "Build SHA-gated dry-run HOLD publish bundle across platforms.", "inputSchema": {"type": "object", "required": ["video_path", "meta", "out_dir"], "properties": {"video_path": {"type": "string"}, "meta": {"type": "object"}, "out_dir": {"type": "string"}}}},
+    "vsk_export_jianying":      {"description": "Export manifest into an editable JianYing/CapCut draft directory (HOLD).", "inputSchema": {"type": "object", "required": ["manifest_path", "out_draft_dir"], "properties": {"manifest_path": {"type": "string"}, "out_draft_dir": {"type": "string"}}}},
+    "vsk_prepare_publish":      {"description": "Build SHA-gated dry-run HOLD publish bundle across platforms.", "inputSchema": {"type": "object", "required": ["video_path", "meta", "out_dir"], "properties": {"video_path": {"type": "string"}, "meta": {"type": "object"}, "out_dir": {"type": "string"}}}},
+    "vsk_hollywood_screenplay": {"description": "Generate a Hollywood 4-beat micro-screenplay across 18 viral niches.", "inputSchema": {"type": "object", "required": ["channel", "topic"], "properties": {"channel": {"type": "string"}, "topic": {"type": "string"}, "duration_s": {"type": "number"}, "product_name": {"type": "string"}}}},
+    "vsk_music_master":         {"description": "Generate conservatory-grade music brief for a channel niche.", "inputSchema": {"type": "object", "required": ["channel"], "properties": {"channel": {"type": "string"}, "mood": {"type": "string"}, "duration_s": {"type": "number"}}}},
+    "vsk_viral_judge":          {"description": "Run ruthless 10-dimension 100M-viral adversarial judge (HOLD).", "inputSchema": {"type": "object", "properties": {"video_path": {"type": "string"}, "manifest_path": {"type": "string"}, "brief": {"type": "object"}, "channel": {"type": "string"}}}},
+    "vsk_gemini_workflow":      {"description": "Emit or run Gemini Web Chat (4 Hydrogen) / Task (4 Carbon) workflow runner (default highest reasoning).", "inputSchema": {"type": "object", "required": ["out_dir"], "properties": {"mode": {"type": "string"}, "reasoning_level": {"type": "string", "enum": ["high", "medium", "low"], "default": "high"}, "prompt": {"type": "string"}, "brief": {"type": "object"}, "out_dir": {"type": "string"}, "dry_run": {"type": "boolean"}}}},
 }
 
 
@@ -62,6 +69,17 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
         return export_jianying_draft(args["manifest_path"], args["out_draft_dir"])
     if name == "vsk_prepare_publish":
         return prepare_publish_bundle(args["video_path"], args["meta"], tuple(PLATFORM_SPECS), args["out_dir"])
+    if name == "vsk_hollywood_screenplay":
+        return hollywood_screenplay(args["channel"], args["topic"], duration_s=args.get("duration_s"), product_name=args.get("product_name"))
+    if name == "vsk_music_master":
+        return master_music_brief(args["channel"], mood=args.get("mood"), duration_s=args.get("duration_s"))
+    if name == "vsk_viral_judge":
+        return viral_judge(args.get("video_path"), args.get("manifest_path"), brief=args.get("brief"), channel=args.get("channel"))
+    if name == "vsk_gemini_workflow":
+        m = str(args.get("mode", "chat")).lower()
+        rl = str(args.get("reasoning_level", "high")).lower()
+        pr = args.get("prompt") or (build_gemini_screenplay_task(args["brief"]) if args.get("brief") else build_gemini_carbon_audit_prompt("Audit", "Studio audit"))
+        return run_gemini_web(mode=m, reasoning_level=rl, prompt=pr, out_dir=args["out_dir"], dry_run=bool(args.get("dry_run", True)))
     raise ValueError(f"Unknown MCP tool: {name}")
 
 
@@ -72,7 +90,7 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
         return None
     try:
         if method == "initialize":
-            return {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "video-studio-kit", "version": "3.0.0"}}}
+            return {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "video-studio-kit", "version": __version__}}}
         if method == "tools/list":
             return {"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": k, **v} for k, v in TOOLS.items()]}}
         if method == "tools/call":

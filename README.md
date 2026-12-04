@@ -1,20 +1,22 @@
-# video-studio-kit v3.0.0
+# video-studio-kit v4.0.0
 
-Lean, verified open-source studio automation suite unifying multi-channel viral recipes (`product_ad`, `workplace_drama`, `finance_doc`, `history_doc`, `news_collage`, `science_explainer`), deterministic motion-graphics & physics renderers, Blender Cycles 3D physical product integration, four-gate geometric/semantic verification (`INV-01..INV-14`), JianYing/CapCut draft export, stdio MCP server, and SHA-gated `HOLD` publishing.
+Lean, verified open-source end-to-end viral video studio unifying 18 global 100M-view channel archetypes, a Hollywood 4-beat micro-screenwriter, conservatory music/foley curation & mastering, an adversarial 10-dimension 100M-viral judge, native Gemini Web Chat (`4 Hydrogen`) & Task (`4 Carbon`) automation runners, Blender Cycles 3D product integration, formal invariants (`INV-01..INV-15`), JianYing/CapCut draft export, stdio MCP server (`15` tools), and SHA-gated `HOLD` publishing.
 
 ## Architecture Highlights
-- **Shot Recipes & Channel Presets (`vsk.recipes`)**: 6 channel archetypes and 25 parametric shot recipe cards with `inherit` / `do_not_inherit` reference contracts.
-- **Deterministic Motion & Procedural Engine (`vsk.motion`)**: Dark-terminal candlestick K-line charts, archival map-route & ruler timelines, halftone paper-collage B-roll, Chladni/wave physics visualizations, fisheye zoom callouts, `SeeCut`-style silence-trimmed punch cuts (`auto_pace_cut`), and HyperFrames HTML export.
-- **Blender Cycles 3D Grounding (`vsk.pack3d`)**: CPU Cycles 4-pass integration (curved pouches, dual boxes, angled boxes), physical contact AO crease + specular reflection separation, dynamic normal-mapped relighting, camera-orbit heroes, and `scale <= 1.0` enforcement.
-- **Four-Gate Engineering & Formal Invariants (`vsk.gates`, `vsk.invariants`)**: Pre-render 3D whitemodel frustum & 2-actor overlap solver (`INV-13`), 4-layer anti-AI-slop & channel rule gate (`INV-14`), image sharpness/ArcFace/landing-zone check, NFKC compliance scan (`INV-11`), `phaseCorrelate` shift proof (`INV-02`), 12px halo ring check (`INV-03`), MTF sharpness match (`INV-04`), O-1 audio continuity (`INV-06`), and multi-frame cut/jump detection (`INV-08`).
-- **Ecosystem Interop (`vsk.jianying`, `vsk.backends`, `vsk.mcp_server`)**: Zero-dependency JianYing/CapCut multi-track JSON draft export, local runtime discovery (`ffmpeg`, `blender`, `yt-dlp`, `gflow`, `ego-browser`, `hyperframes`, `faster-whisper`), word-timed caption alignment, and JSON-RPC 2.0 MCP server (`vsk mcp`).
+- **18 Global 100M-Viral Niches & 42 Parametric Shot Recipes (`vsk.recipes`)**: Covers commercial product ads, synced on-camera workplace dramas, finance docs, archival history, fast news collages, procedural science explainers, dark mystery dossiers, deep psychology, stoic motivation, POV historical/space escapes, serialized micro-dramas, social stories, AI tech teardowns, luxury culinary ASMR, longevity science, quiet luxury runway, gaming/anime lore, and architectural scale wonders.
+- **Hollywood Screenwriter, Master Composer & Ruthless Viral Judge (`vsk.studio`)**: Generates 4-act micro-arcs with `camera_180_axis` continuity (`hollywood_screenplay`), conservatory BPM/centroid/headroom audio specs (`master_music_brief`, `score_audio_mastery`), and a hard-vetoing 10-dimension 100M-viral judge (`viral_judge`).
+- **Gemini Web Chat & Task Workflow Automation (`vsk.gemini_web`)**: First-class builders & `ego-browser` ESM runners for adversarial `4 Hydrogen` multimodal video+audio reviews, blind music/foley audits, and `4 Carbon` Task Mode audits, defaulting to highest reasoning (`reasoning_level="high"` -> `思考程度 -> 高 詳盡`) with strict CAPTCHA fail-closed safety.
+- **Cinema Audio & Audio Craft Invariants (`vsk.post.engine`, `vsk.invariants`)**: Smooth cinema sidechain ducking (`ratio=2.4`), natural dialogue compression, and `INV-15` proving silent product showcases, action-matched foley, synced facing-actor speakers, and zero pumping.
+- **Deterministic Motion & Blender Cycles 3D (`vsk.motion`, `vsk.pack3d`, `vsk.gates`)**: Zero-node K-line, archival map, halftone collage, Chladni physics, fisheye callouts, Blender Cycles CPU 4-pass integration (`INV-01..INV-05`), `INV-13` 3D whitemodel frustum solver, and `INV-14` anti-AI-slop screen.
 
 ## Quick Start
 ```bash
 pip install -e .[qa,post,viral,test]
 pytest -q
 python -m vsk doctor
-python -m vsk recipes --channel finance_doc
-python -m vsk motion collage --title "Market Inflection" --out /tmp/collage.mp4
+python -m vsk studio screenplay --channel dark_mystery --topic "Flight 19 Telemetry"
+python -m vsk studio music --channel workplace_drama
+python -m vsk gemini task --prompt "Audit screenplay" --out /tmp/gem_audit
+python -m vsk gemini chat --prompt "Review cut" --reasoning-level high --out /tmp/gem_review
 python -m vsk mcp
 ```

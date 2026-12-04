@@ -286,6 +286,8 @@ def _mix(audio: dict, base: Path, offset: int, total_dur: float = DURATION) -> t
     if not tracks: return None
     parts, bgm_lbl, other_lbls, voice_lbls = [], None, [], []
     fade_st = max(0.5, round(total_dur - 0.85, 2))
+    v_prep = str(audio.get("voice_preprocess", "natural")).lower()
+    duck_mode = str(audio.get("duck_mode", "cinema")).lower()
     for i, t in enumerate(tracks):
         dur = float(t.get("dur", total_dur))
         trim = f"atrim={t.get('in',0.0)}:{t.get('in',0.0)+dur},asetpts=PTS-STARTPTS," if "dur" in t or "in" in t else ""
@@ -293,7 +295,12 @@ def _mix(audio: dict, base: Path, offset: int, total_dur: float = DURATION) -> t
             fade = f"afade=t=in:st=0:d=0.10,afade=t=out:st={fade_st:.2f}:d=0.85,"
             bgm_lbl = f"[a{i}]"
         elif t.get("_voice"):
-            fade = f"highpass=f=80,dynaudnorm=f=150:g=11,afade=t=in:st=0:d=0.02,afade=t=out:st={max(0.0,dur-0.04):.3f}:d=0.04,"
+            prep = str(t.get("preprocess", v_prep)).lower()
+            if prep == "broadcast" and not t.get("natural"):
+                v_chain = "highpass=f=80,dynaudnorm=f=150:g=11,"
+            else:
+                v_chain = "highpass=f=85,lowpass=f=11000,acompressor=threshold=-20dB:ratio=2.2:attack=10:release=120:makeup=2,"
+            fade = f"{v_chain}afade=t=in:st=0:d=0.02,afade=t=out:st={max(0.0,dur-0.04):.3f}:d=0.04,"
             voice_lbls.append(f"[a{i}]")
         else:
             fade = f"highpass=f=45,afade=t=in:st=0:d={min(0.05,dur*0.2):.3f},afade=t=out:st={max(0.0,dur-min(0.07,dur*0.25)):.3f}:d={min(0.07,dur*0.25):.3f},"
@@ -311,8 +318,16 @@ def _mix(audio: dict, base: Path, offset: int, total_dur: float = DURATION) -> t
             if audio.get("bgm_smooth"):
                 parts.append(f"{bgm_lbl}acompressor=threshold=-22dB:ratio=2.6:attack=15:release=180:makeup=2.2[bgsm]")
                 bgm_pipe = "[bgsm]"
+            if duck_mode == "hard":
+                sc_th, sc_rt, sc_at, sc_rl, sc_kn = 0.02, 6.0, 15, 250, 2.8
+            else:
+                sc_th = float(audio.get("sidechain_threshold", 0.055))
+                sc_rt = float(audio.get("sidechain_ratio", 2.4))
+                sc_at = float(audio.get("sidechain_attack", 110))
+                sc_rl = float(audio.get("sidechain_release", 600))
+                sc_kn = float(audio.get("sidechain_knee", 6))
             parts.append(f"{vsrc}asplit[vplay][vkey]")
-            parts.append(f"{bgm_pipe}[vkey]sidechaincompress=threshold=0.02:ratio=6:attack=15:release=250:makeup=1[bgduck]")
+            parts.append(f"{bgm_pipe}[vkey]sidechaincompress=threshold={sc_th}:ratio={sc_rt}:attack={sc_at}:release={sc_rl}:knee={sc_kn}:makeup=1[bgduck]")
             mix_inputs = ["[bgduck]"] + mix_inputs + ["[vplay]"]
         else:
             mix_inputs.append(vsrc)
@@ -323,7 +338,8 @@ def _mix(audio: dict, base: Path, offset: int, total_dur: float = DURATION) -> t
         else:
             mix_inputs = [bgm_lbl] + mix_inputs
     amix = "".join(mix_inputs) + f"amix=inputs={len(mix_inputs)}:normalize=0:duration=longest"
-    return [arg for t in tracks for arg in ("-i", str(_under(base, t["path"])))], ";".join(parts) + f";{amix},apad,atrim=0:{total_dur},alimiter=limit=0.50:attack=2:release=40:level=false"
+    pre_lim = float(audio.get("pre_limiter", 0.82))
+    return [arg for t in tracks for arg in ("-i", str(_under(base, t["path"])))], ";".join(parts) + f";{amix},apad,atrim=0:{total_dur},alimiter=limit={pre_lim:.2f}:attack=2:release=40:level=false"
 
 def select_clean_bgm_window(audio_path, dur: float = DURATION, *, step_s: float = 0.5, ffmpeg: str = "ffmpeg") -> float:
     """Scan BGM track to pick the continuous window with fewest O-1 >6 dB drops."""
@@ -356,9 +372,19 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
     manifest, base = json.loads(manifest_path.read_text(encoding="utf-8")), manifest_path.parent
     mw, mh = int(manifest.get("width", W)), int(manifest.get("height", H))
     total_dur = float(manifest.get("duration", DURATION)); total_frames = round(total_dur * FPS)
-    exe, audio = ffmpeg or ffmpeg_exe(), manifest.get("audio", {})
+    exe, audio = ffmpeg or ffmpeg_exe(), dict(manifest.get("audio", {}))
     beats = detect_beats(_under(base, audio["bgm"]), start_s=float(audio.get("bgm_in", 0.0)), dur=float(audio.get("bgm_dur", total_dur)), ffmpeg=exe) if manifest.get("beat_snap") and audio.get("bgm") else []
     plan, placements, tmp = plan_timeline(manifest, beats), [], out.with_name(out.stem + ".video.tmp.mp4")
+    # Support native synchronized clip audio when shots declare clip_audio=True without duplicate manual voice entries
+    existing_v = [dict(v) if isinstance(v, dict) else {"path": v} for v in audio.get("voice", [])]
+    for seg in plan:
+        if seg.get("clip_audio") and seg.get("src") and not seg.get("endcard"):
+            st_s, en_s = seg["start"] / FPS, seg["end"] / FPS
+            overlaps = any(min(en_s, float(v.get("at", 0.0)) + float(v.get("dur", 0.0))) - max(st_s, float(v.get("at", 0.0))) > 0.15 for v in existing_v)
+            if not overlaps:
+                existing_v.append({"path": seg["src"], "in": float(seg.get("in", 0.0)), "dur": round(en_s - st_s, 3), "at": round(st_s, 3), "gain_db": float(seg.get("clip_audio_gain_db", 0.0)), "natural": True})
+    if existing_v:
+        audio["voice"] = existing_v
     seg_imgs: list[list] = []
     for seg in plan:
         pack, layers, passes_3d = seg.get("pack"), None, None
@@ -417,7 +443,7 @@ def assemble_viral_film(manifest_path, out_mp4, *, ffmpeg: str | None = None, pr
     if mix:
         i0, f0 = _mix(audio, base, 0, total_dur)
         measured = parse_measurement(subprocess.run([exe, "-hide_banner", "-nostdin", *i0, "-filter_complex", f0 + "," + _filter(LUFS, TRUE_PEAK, 11.0), "-f", "null", "-"], capture_output=True, text=True).stderr)
-        tail = ["-filter_complex", f"{mix[1]},{_filter(LUFS, TRUE_PEAK, 11.0, measured)},aresample=48000,alimiter=limit=0.68:attack=2:release=40:level=false[aout]", "-map", "0:v", "-map", "[aout]", "-c:a", "aac", "-b:a", "256k", "-ar", "48000"]
+        tail = ["-filter_complex", f"{mix[1]},{_filter(LUFS, TRUE_PEAK, 11.0, measured)},aresample=48000,alimiter=limit=0.78:attack=2:release=40:level=false[aout]", "-map", "0:v", "-map", "[aout]", "-c:a", "aac", "-b:a", "256k", "-ar", "48000"]
     subprocess.run([exe, "-hide_banner", "-nostdin", "-loglevel", "error", "-n", "-i", str(tmp), *(mix[0] if mix else []), *(tail if mix else []), "-c:v", "copy", "-t", str(total_dur), "-movflags", "+faststart", str(out)], check=True)
     tmp.unlink(missing_ok=True)
     report = {"output": out.name, "width": mw, "height": mh, "fps": FPS, "frames": total_frames, "duration_s": total_dur, "beats_used": bool(beats),

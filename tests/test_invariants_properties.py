@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 
 from vsk.invariants import (
+    check_audio_craft,
     check_bgm_o1_continuity,
     check_compliance_nfkc,
     check_drama_continuity,
@@ -337,4 +338,83 @@ class InvariantPropertyProofTests(unittest.TestCase):
         self.assertFalse(check_anti_ai_slop("總而言之，這真是一個值得注意的雙刃劍，不僅如此，綜上所述我們不能忽視。")["ok"])
         bad_fin = {"channel": "finance_doc", "hook": "Big crash", "why_buy": "Explains debt", "sources": []}
         self.assertFalse(gate_plan(bad_fin)["ok"])
+
+    def test_inv15_c14_c15_c16_audio_craft_and_cinema_mix_proofs(self):
+        from vsk.post.engine import _mix
+
+        base_sb = {
+            "mode": "drama",
+            "dialogue_mode": "synced_on_camera",
+            "why_buy": "Clean synced workplace taste reveal leading to link ask",
+            "shots": [
+                {"id": "S01", "dur": 3.3, "camera_framing": "ots_synced", "facing_actors": ["C02"], "dialogue": {"speaker": "C02", "line": "Not wine, try this."}},
+                {"id": "S04", "dur": 3.6, "camera_framing": "macro_pour", "foley_context": "iced liquid pour"},
+                {"id": "S05", "dur": 3.6, "camera_framing": "macro_spec", "foley_context": "dry roasted beans cascade"},
+                {"id": "S06", "dur": 2.0, "camera_framing": "hero_3d"},
+                {"id": "S07", "dur": 3.6, "camera_framing": "macro_swirl", "foley_context": "hot steeping tea"},
+                {"id": "S10_S11", "dur": 6.9, "camera_framing": "two_shot_synced", "facing_actors": ["C02", "C14"], "dialogue": {"speakers": ["C14", "C02"], "line": "Send link! Search brand name."}},
+            ],
+        }
+        good_man = {
+            "duration": 25.2,
+            "shots": [
+                {"id": "S01", "dur": 3.3, "text": [{"kind": "subtitle", "text": "Not wine."}]},
+                {"id": "S04", "dur": 3.6},
+                {"id": "S05", "dur": 3.6},
+                {"id": "S06", "dur": 2.0, "text": [{"kind": "spec", "text": "Brand"}]},
+                {"id": "S07", "dur": 3.6},
+                {"id": "S10_S11", "dur": 6.9, "text": [{"kind": "subtitle", "text": "Send link!"}]},
+            ],
+            "endcard": {"dur": 2.2, "text": [{"kind": "spec", "text": "Brand"}]},
+            "audio": {
+                "silent_product_showcase": True,
+                "duck_mode": "cinema",
+                "voice": [{"path": "v1.wav", "at": 0.2, "dur": 2.4}, {"path": "v2.wav", "at": 16.5, "dur": 5.5}],
+                "foley": [
+                    {"path": "cold_pour.wav", "at": 3.4, "dur": 3.0, "action": "cold_pour"},
+                    {"path": "dry_beans.wav", "at": 7.0, "dur": 3.0, "action": "dry_beans"},
+                    {"path": "hot_steep.wav", "at": 12.6, "dur": 3.0, "action": "gentle_steep"},
+                ],
+            },
+        }
+        self.assertTrue(check_audio_craft(good_man, base_sb)["ok"], f"Clean drama failed INV-15: {check_audio_craft(good_man, base_sb)}")
+
+        # C14: Voiceover or explanatory subtitle overlapping macro/hero/endcard showcase MUST fail
+        bad_vo = {**good_man, "audio": {**good_man["audio"], "voice": [*good_man["audio"]["voice"], {"path": "vo.wav", "at": 7.2, "dur": 2.5}]}}
+        r_vo = check_audio_craft(bad_vo, base_sb)
+        self.assertFalse(r_vo["ok"])
+        self.assertTrue(r_vo["showcase_vo_violations"])
+
+        bad_sub = {**good_man, "shots": [{**s, "text": [{"kind": "subtitle", "text": "Explainer"}]} if s["id"] == "S05" else s for s in good_man["shots"]]}
+        r_sub = check_audio_craft(bad_sub, base_sb)
+        self.assertFalse(r_sub["ok"])
+        self.assertEqual(r_sub["showcase_subtitle_violations"], ["S05"])
+
+        # C15: Mismatched foley (pouring on dialogue, water on dry beans, ice on hot steep) MUST fail
+        for bad_foley in (
+            {"path": "pour.wav", "at": 0.4, "dur": 2.0},
+            {"path": "water_pour.wav", "at": 7.2, "dur": 2.0},
+            {"path": "ice_clink.wav", "at": 12.8, "dur": 2.0},
+        ):
+            r_f = check_audio_craft({**good_man, "audio": {**good_man["audio"], "foley": [bad_foley]}}, base_sb)
+            self.assertFalse(r_f["ok"], f"Bad foley escaped INV-15: {bad_foley}")
+            self.assertTrue(r_f["foley_mismatches"])
+
+        # C16: Speaker mismatch / closed-lip ots_back_vo / hard pumping ratio MUST fail
+        bad_sb_spk = {**base_sb, "shots": [{**s, "facing_actors": ["C14"]} if s["id"] == "S01" else s for s in base_sb["shots"]]}
+        r_spk = check_audio_craft(good_man, bad_sb_spk)
+        self.assertFalse(r_spk["ok"])
+        self.assertTrue(r_spk["speaker_mismatches"])
+
+        bad_pump = {**good_man, "audio": {**good_man["audio"], "sidechain_ratio": 6.0}}
+        r_pmp = check_audio_craft(bad_pump, base_sb)
+        self.assertFalse(r_pmp["ok"])
+        self.assertTrue(r_pmp["pumping_violations"])
+
+        with tempfile.TemporaryDirectory() as d:
+            for nm in ("bgm.wav", "v1.wav"):
+                _write_pcm_wav(Path(d) / nm, np.zeros(16000, dtype=np.float32))
+            _, flt = _mix({"bgm": "bgm.wav", "bgm_in": 0.0, "bgm_dur": 25.0, "voice": [{"path": "v1.wav", "at": 0.2, "dur": 1.0}]}, Path(d), 1, total_dur=25.0)
+            self.assertIn("ratio=2.4", flt)
+            self.assertNotIn("dynaudnorm", flt)
 

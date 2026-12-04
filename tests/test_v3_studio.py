@@ -41,8 +41,8 @@ def _wav(path: Path, dur_s: float = 4.0) -> None:
 class V3StudioTests(unittest.TestCase):
     def test_recipes_channels_and_brief_compiler(self):
         chans = list_channels()
-        self.assertEqual(len(chans), 6)
-        self.assertGreaterEqual(len(list_recipes()), 24)
+        self.assertEqual(len(chans), 18)
+        self.assertGreaterEqual(len(list_recipes()), 40)
         brief = compile_channel_brief("finance_doc", "1929 Liquidity Shock", sources=["Federal Reserve Bulletin 1929"])
         self.assertEqual(brief["disposition"], "HOLD")
         self.assertTrue(gate_plan(brief)["ok"])
@@ -101,9 +101,10 @@ class V3StudioTests(unittest.TestCase):
         self.assertIn("binaries", b)
         self.assertEqual(b["disposition"], "HOLD")
         init = handle_rpc_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
-        self.assertEqual(init["result"]["serverInfo"]["version"], "3.0.0")
+        from vsk import __version__
+        self.assertEqual(init["result"]["serverInfo"]["version"], __version__)
         lst = handle_rpc_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-        self.assertGreaterEqual(len(lst["result"]["tools"]), 10)
+        self.assertGreaterEqual(len(lst["result"]["tools"]), 15)
         rcp = handle_rpc_request({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "vsk_list_recipes", "arguments": {"channel": "science_explainer"}}})
         data = json.loads(rcp["result"]["content"][0]["text"])
         self.assertGreaterEqual(len(data["recipes"]), 3)

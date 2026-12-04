@@ -275,7 +275,10 @@ def check_bgm_o1_continuity(
 
 def check_early_and_mid_product(manifest: Mapping[str, Any]) -> dict[str, Any]:
     """INV-07 (#75/#77/#86/#07): Ensure 3D product appears in <= 3.0s hook/early beat, mid-film, and finale."""
+    from .recipes import CHANNEL_PRESETS
     ch = str(manifest.get("channel", "")).strip()
+    if ch in CHANNEL_PRESETS and not CHANNEL_PRESETS[ch].get("require_3d_grounding", True):
+        return {"invariant": "INV-07", "ok": True, "skipped": f"non_product_channel:{ch}"}
     if ch in ("finance_doc", "history_doc", "news_collage", "science_explainer"):
         return {"invariant": "INV-07", "ok": True, "skipped": f"non_product_channel:{ch}"}
     dur_total = float(manifest.get("duration", 30.0))
@@ -326,6 +329,114 @@ def check_drama_continuity(storyboard: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "invariant": "INV-12", "ok": ok, "ots_ratio": round(ots_ratio, 3),
         "solo_vo_bad": solo_vo_bad, "cheesy_hits": cheesy_hits, "dead_air": dead_air, "has_why_buy": bool(why_buy),
+    }
+
+
+_POUR_TOKENS = ("pour", "water", "espresso", "liquid", "trickl", "splash", "steep", "droplet")
+_ICE_TOKENS = ("ice", "clink_ice")
+_DRY_TAGS = ("dry", "bean", "powder")
+_WET_TAGS = ("water", "pour", "splash", "dissolve", "steep", "liquid", "ice")
+_HOT_TAGS = ("hot", "steep", "steam")
+
+
+def check_audio_craft(manifest: Mapping[str, Any], storyboard: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """INV-15: Enforce silent product showcase, foley-to-action fit, synced on-camera speaker match, and zero harsh pumping."""
+    audio = manifest.get("audio", {}) if isinstance(manifest.get("audio"), Mapping) else {}
+    sb_shots = {str(s.get("id")): s for s in (storyboard.get("shots", []) if isinstance(storyboard, Mapping) else []) if isinstance(s, Mapping) and s.get("id") is not None}
+    enforce_silent = bool(audio.get("silent_product_showcase", False) or (isinstance(storyboard, Mapping) and str(storyboard.get("mode", "")) == "drama"))
+
+    segs: list[dict[str, Any]] = []
+    t_cur = 0.0
+    all_segs = list(manifest.get("shots", [])) + ([{**manifest["endcard"], "endcard": True}] if isinstance(manifest.get("endcard"), dict) else [])
+    for idx, seg in enumerate(all_segs):
+        sid = str(seg.get("id", f"END" if seg.get("endcard") else f"S{idx + 1:02d}"))
+        sd = float(seg.get("dur", 0.0))
+        sb_s = sb_shots.get(sid, {})
+        framing = str(sb_s.get("camera_framing", seg.get("camera_framing", seg.get("role", "")))).lower()
+        is_showcase = bool(seg.get("endcard")) or framing.startswith("macro") or framing.startswith("table") or framing == "hero_3d"
+        tags = " ".join([framing, sid, str(seg.get("foley_context", "")), str(sb_s.get("foley_context", "")), str(sb_s.get("next_start_state", ""))]).lower()
+        segs.append({"id": sid, "t0": t_cur, "t1": t_cur + sd, "seg": seg, "sb": sb_s, "framing": framing, "is_showcase": is_showcase, "tags": tags})
+        t_cur += sd
+
+    voices = [v for v in audio.get("voice", []) if isinstance(v, Mapping)]
+    showcase_vo_violations: list[dict[str, Any]] = []
+    showcase_subtitle_violations: list[str] = []
+    if enforce_silent:
+        for item in segs:
+            if not item["is_showcase"]:
+                continue
+            for v in voices:
+                v0, v1 = float(v.get("at", 0.0)), float(v.get("at", 0.0)) + float(v.get("dur", 0.0))
+                if min(item["t1"], v1) - max(item["t0"], v0) > 0.15:
+                    showcase_vo_violations.append({"shot": item["id"], "voice": v.get("path", ""), "overlap_s": round(min(item["t1"], v1) - max(item["t0"], v0), 3)})
+            dl = item["sb"].get("dialogue")
+            if isinstance(dl, Mapping) and str(dl.get("line", "")).strip():
+                showcase_vo_violations.append({"shot": item["id"], "voice": "storyboard_dialogue"})
+            texts = item["seg"].get("text") or []
+            for t in (texts if isinstance(texts, list) else [texts]):
+                if isinstance(t, Mapping) and t.get("kind") == "subtitle":
+                    showcase_subtitle_violations.append(item["id"])
+
+    foley_mismatches: list[dict[str, Any]] = []
+    for f in audio.get("foley", []):
+        if not isinstance(f, Mapping):
+            continue
+        f_txt = f"{f.get('action', '')} {f.get('path', '')}".lower()
+        f_act = str(f.get("action", "")).lower()
+        f0 = float(f.get("at", 0.0))
+        f1 = f0 + max(0.05, float(f.get("dur", 0.5)))
+        is_pour = any(tok in f_txt for tok in _POUR_TOKENS)
+        is_ice = any(tok in f_txt for tok in _ICE_TOKENS)
+        is_whoosh = "whoosh" in f_txt
+        for item in segs:
+            if min(item["t1"], f1) - max(item["t0"], f0) <= 0.15:
+                continue
+            fr, tags = item["framing"], item["tags"]
+            if is_whoosh:
+                foley_mismatches.append({"shot": item["id"], "foley": f_txt.strip(), "reason": "whoosh_transition_sfx"})
+            if item["seg"].get("endcard") and is_pour:
+                foley_mismatches.append({"shot": item["id"], "foley": f_txt.strip(), "reason": "liquid_foley_on_endcard"})
+            if any(k in fr for k in ("ots", "two_shot", "dialogue")) and (is_pour or is_ice) and f_act not in ("glass_clink", "sip", "cup_clink"):
+                foley_mismatches.append({"shot": item["id"], "foley": f_txt.strip(), "reason": "pour_or_ice_on_dialogue"})
+            if any(k in tags for k in _DRY_TAGS) and not any(w in tags for w in _WET_TAGS) and (is_pour or is_ice):
+                foley_mismatches.append({"shot": item["id"], "foley": f_txt.strip(), "reason": "liquid_or_ice_on_dry_material"})
+            if any(k in tags for k in _HOT_TAGS) and "ice" not in tags and is_ice:
+                foley_mismatches.append({"shot": item["id"], "foley": f_txt.strip(), "reason": "ice_foley_on_hot_steep"})
+
+    speaker_mismatches: list[dict[str, Any]] = []
+    if isinstance(storyboard, Mapping) and str(storyboard.get("dialogue_mode", "")) == "synced_on_camera":
+        for sh in storyboard.get("shots", []):
+            if not isinstance(sh, Mapping):
+                continue
+            dl = sh.get("dialogue")
+            if not (isinstance(dl, Mapping) and str(dl.get("line", "")).strip()):
+                continue
+            sid = str(sh.get("id", ""))
+            if str(sh.get("camera_framing", "")).lower() == "ots_back_vo":
+                speaker_mismatches.append({"shot": sid, "reason": "closed_lip_ots_back_vo_forbidden"})
+            facing = sh.get("facing_actors")
+            if isinstance(facing, (list, tuple)):
+                facing_set = {str(a) for a in facing}
+                req_spks = [str(s) for s in (dl.get("speakers") or ([dl["speaker"]] if dl.get("speaker") else []))]
+                bad_spks = [s for s in req_spks if s not in facing_set]
+                if bad_spks:
+                    speaker_mismatches.append({"shot": sid, "speakers": bad_spks, "facing_actors": sorted(facing_set), "reason": "speaker_not_facing_camera"})
+
+    pumping_violations: list[str] = []
+    if str(audio.get("duck_mode", "cinema")).lower() == "hard":
+        pumping_violations.append("duck_mode=hard")
+    if audio.get("sidechain_ratio") is not None and float(audio["sidechain_ratio"]) > 3.5:
+        pumping_violations.append(f"sidechain_ratio={audio['sidechain_ratio']}>3.5")
+
+    ok = not (showcase_vo_violations or showcase_subtitle_violations or foley_mismatches or speaker_mismatches or pumping_violations)
+    return {
+        "invariant": "INV-15",
+        "ok": ok,
+        "showcase_vo_violations": showcase_vo_violations,
+        "showcase_subtitle_violations": showcase_subtitle_violations,
+        "foley_mismatches": foley_mismatches,
+        "speaker_mismatches": speaker_mismatches,
+        "pumping_violations": pumping_violations,
     }
 
 
@@ -478,6 +589,11 @@ def verify_all_invariants(
         sb = json.loads(Path(storyboard_path).read_text(encoding="utf-8"))
         results["INV-12_detail"] = check_drama_continuity(sb)
         results["INV-12"] = results["INV-12_detail"]["ok"]
-    results["all_ok"] = all(bool(results[k]) for k in ("INV-01", "INV-02", "INV-03", "INV-04", "INV-05", "INV-06", "INV-07", "INV-08", "INV-11") if k in results) and results.get("INV-12", True)
+        results["INV-15_detail"] = check_audio_craft(man, sb)
+        results["INV-15"] = results["INV-15_detail"]["ok"]
+    elif man.get("audio", {}).get("silent_product_showcase"):
+        results["INV-15_detail"] = check_audio_craft(man, None)
+        results["INV-15"] = results["INV-15_detail"]["ok"]
+    results["all_ok"] = all(bool(results[k]) for k in ("INV-01", "INV-02", "INV-03", "INV-04", "INV-05", "INV-06", "INV-07", "INV-08", "INV-11") if k in results) and results.get("INV-12", True) and results.get("INV-15", True)
     results["disposition"] = "HOLD"
     return results

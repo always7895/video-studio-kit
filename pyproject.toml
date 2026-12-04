@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "video-studio-kit"
-version = "3.0.0"
-description = "Cross-domain viral video studio factory: 24+ shot recipes, motion graphics & procedural physics, Blender 3D integration, 4-gate invariants & whitemodel probe, JianYing draft export, MCP server & HOLD publishing"
+version = "4.0.0"
+description = "18-niche open-source viral video studio: Hollywood screenwriter, conservatory music/foley critic, strict 10-dim 100M judge, Gemini Web Chat/Task automation, Blender 3D integration, INV-01..INV-15 verification, MCP & HOLD publishing"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"

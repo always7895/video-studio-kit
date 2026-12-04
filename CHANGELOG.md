@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.0.0
+
+### Added
+- `vsk.recipes`: expanded from 6 to **18 global 100M-viral channel presets** and **42 parametric shot recipes** (adding dark mystery, deep psychology, stoic motivation, POV immersion, serialized micro-drama, social confessional, AI tech teardown, culinary ASMR, longevity science, quiet luxury aesthetic, gaming/anime lore, and architectural scale), plus synced on-camera dialogue recipes.
+- `vsk.studio`: Hollywood 4-act micro-screenwriter (`hollywood_screenplay`), conservatory music & mixing spec (`master_music_brief`), acoustic mastery analyzer (`score_audio_mastery`), and ruthless 10-dimension hard-veto viral judge (`viral_judge`).
+- `vsk.gemini_web`: first-class `Gemini Web Chat (4 Hydrogen)` & `Gemini Web Task (4 Carbon)` prompt builders and `ego-browser` ESM runners with highest-reasoning default (`reasoning_level="high"`, selecting `思考程度 -> 高 詳盡` when shown) and CAPTCHA fail-closed enforcement (`emit_gemini_runner_mjs`, `run_gemini_web`).
+- `vsk.invariants`: added `INV-15` (`check_audio_craft`) enforcing silent product showcases, foley-to-action fit, synced facing-actor speakers, and anti-pumping limits; updated `INV-07` dynamically from `CHANNEL_PRESETS`.
+- `vsk.post.engine`: added smooth cinema ducking (`ratio=2.4`, `threshold=0.055`, `attack=110ms`, `release=600ms`), natural dialogue compression, raised limiter ceilings (`0.82` / `0.78`), and `clip_audio` native clip speech integration.
+- `vsk.pipeline`, `vsk.__main__`, `vsk.mcp_server`: integrated v4 studio/Gemini workflows, CLI `studio`/`gemini` subcommands, and 4 new MCP tools (`15` total).
+
 ## 3.0.0
 
 ### Added
